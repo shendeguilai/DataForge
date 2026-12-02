@@ -190,6 +190,10 @@ function showPortalUser(user) {
   if (name) name.textContent = user.username;
   const admin = portal$('#adminLink');
   if (admin) admin.classList.toggle('hidden', user.role !== 'ADMIN');
+  const classroom = portal$('#classroomLink');
+  if (classroom) portalRequest('/api/classroom/rooms').then(data => {
+    if (portalCurrentUser === user) classroom.classList.toggle('hidden', !data.admin && !data.rooms.length);
+  }).catch(() => classroom.classList.add('hidden'));
 }
 
 function showPortalAnonymous() {

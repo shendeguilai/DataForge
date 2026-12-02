@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教室电脑 · DataForge</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/classroom.css">
+<script src="/ui-core.js"></script><script src="/classroom.js" defer></script></head>
+<body><header class="topbar"><a class="brand" href="/"><span class="brand-mark">D</span><span>DataForge</span></a>
+<nav class="module-nav" aria-label="站点模块"><a href="/tools.html">实用工具</a><a class="active" href="/classroom.html">教室电脑</a></nav></header>
+<main class="cr-page"><header class="cr-heading"><div><h1>教室电脑</h1><p id="totals" class="cr-muted">正在读取教室…</p></div>
+<div id="adminTools" class="cr-actions" hidden><a class="ghost-btn" href="/api/admin/classrooms/installer" download>下载 Windows 安装包</a><button class="primary-btn" id="createRoom">新建教室</button></div></header>
+<p id="message" role="status" class="cr-message" hidden></p>
+<div class="cr-layout"><aside aria-label="教室列表"><h2>我的教室</h2><div id="roomList"></div></aside>
+<section class="cr-room"><div id="emptyState" class="cr-empty">正在读取座位…</div><div id="roomBody" hidden>
+<header class="cr-heading"><div><h2 id="roomTitle"></h2><p id="roomCount" class="cr-muted"></p></div><div class="cr-actions">
+<button class="ghost-btn" id="endLesson">结束预览</button><button class="primary-btn" id="inviteRoom">邀请全教室</button></div></header>
+<div class="cr-seats" id="seats"></div>
+<details id="roomAdmin" class="cr-settings" hidden><summary>教师授权与查看记录</summary>
+<form id="grantForm" class="cr-actions"><label>教师账号<input id="teacherName" required maxlength="40" autocomplete="off"></label><button class="ghost-btn">添加教师</button></form>
+<ul id="teachers"></ul><button class="ghost-btn" id="showHistory" type="button">查看最近记录</button><div id="history" aria-live="polite"></div></details>
+</div></section></div></main>
+<dialog id="createDialog"><form id="createForm"><h2>新建教室</h2><label>教室名称<input id="roomName" required maxlength="60" placeholder="例如：一教室"></label>
+<label>座位数<input id="capacity" type="number" min="1" max="16" value="16" required></label><div class="cr-actions"><button type="button" class="ghost-btn" data-close>取消</button><button class="primary-btn">创建教室</button></div></form></dialog>
+<dialog id="deviceDialog"><h2 id="deviceTitle"></h2><p id="deviceInfo"></p><div class="cr-actions"><button class="primary-btn" id="issueCode">生成配对码</button><button class="ghost-btn" id="unlink">解除绑定</button></div>
+<p id="pairResult" class="cr-code" hidden></p><form id="moveForm"><label>移动到空座位<select id="destination" required></select></label><button class="ghost-btn">移动设备</button></form>
+<p id="deviceMessage" role="status"></p><button class="ghost-btn" data-close>关闭</button></dialog>
+</body></html>

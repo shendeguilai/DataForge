@@ -25,7 +25,8 @@ public class SecurityConfig {
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http.csrf(csrf -> csrf.ignoringRequestMatchers("/api/auth/login", "/api/auth/register",
-                        "/api/tools/csp-sim/student/**", "/api/tools/csp-sim/join/**", "/api/tools/csp-sim/worker/**"))
+                        "/api/tools/csp-sim/student/**", "/api/tools/csp-sim/join/**", "/api/tools/csp-sim/worker/**",
+                        "/api/classroom/device/**", "/api/classroom/share/**"))
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .authorizeHttpRequests(authorize -> authorize
@@ -37,6 +38,8 @@ public class SecurityConfig {
                         "/quiz-cards/**", "/webjars/**", "/error", "/api/tools/atcoder/**", "/ws/tools/typing", "/ws/tools/quiz",
                         "/actuator/health", "/actuator/health/**").permitAll()
                 .requestMatchers(HttpMethod.GET,"/api/tools/catalog").permitAll()
+                .requestMatchers("/api/classroom/device/**", "/api/classroom/share/**", "/classroom-share.html",
+                        "/classroom-share.js", "/classroom.css").permitAll()
                 .requestMatchers("/api/auth/csrf").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
                 .requestMatchers("/csp-sim-student.html", "/csp-sim.css", "/csp-sim.js",

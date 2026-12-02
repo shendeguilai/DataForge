@@ -13,7 +13,7 @@ let server,browser;
 const log=fs.openSync(path.join(temporary,'server.log'),'a');
 async function start(){
   if(!process.env.DATAFORGE_E2E_CLASSPATH)throw new Error('Build test classpath first; see tests/e2e/README.md');
-  server=spawn('java',['-cp',`${path.join(root,'target/classes')}:${path.join(root,'target/test-classes')}:${process.env.DATAFORGE_E2E_CLASSPATH}`,
+  server=spawn('java',['-cp',[path.join(root,'target/classes'),path.join(root,'target/test-classes'),process.env.DATAFORGE_E2E_CLASSPATH].join(path.delimiter),
     'cn.datacraft.DataForgeApplication','--spring.profiles.active=e2e',`--server.port=${port}`,
     `--spring.datasource.url=jdbc:h2:file:${temporary}/database;DB_CLOSE_ON_EXIT=FALSE`,
     `--dataforge.runtime-dir=${temporary}/runtime`,'--dataforge.admin.password=browser-test-password',
@@ -48,6 +48,8 @@ async function api(page,url,method='GET',data){
   catch (error) { throw new Error('Local test login failed: ' + await page.locator('#portalAuthError').textContent()); }
   assert.equal(await page.locator('#teacherWorkbench').count(),0);
   console.log('PASS login and tools without teacher workbench');
+  await require('./classroom.cjs')({base,browser,page,api});
+  if (process.argv.includes('--classroom')) return;
 
   await page.goto(base+'/admin.html');await page.locator('[data-panel="tools"]').click();
   await page.locator('#toolOrderList li').first().getByRole('button',{name:'可达 OJ 作业跟踪下移',exact:true}).click();

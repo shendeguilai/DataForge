@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="7110AD47-2954-40AA-BDE9-B46725FC7A2D" Name="DataForge Classroom" Language="2052" Codepage="936" Version="1.0.0" Manufacturer="DataForge" UpgradeCode="6D210ECF-7619-4B70-989A-526F0396092D">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" SummaryCodepage="936" Description="DataForge Classroom for Windows"/>
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="Uninstall the newer version before installing this version."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Property Id="NET48"><RegistrySearch Id="NetFxRelease" Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" Name="Release" Type="raw" Win64="yes"/></Property>
+    <Condition Message="DataForge Classroom requires Windows x64 and .NET Framework 4.8 or later.">Installed OR (VersionNT64 AND NET48 &gt;= "#528040")</Condition>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder"><Directory Id="INSTALLDIR" Name="DataForge Classroom">
+        <Component Id="StationService" Guid="85BA847E-1C4E-450F-836A-91F831484E33" Win64="yes">
+          <File Id="StationExe" Source="$(var.Source)\Station.exe" KeyPath="yes"/>
+          <ServiceInstall Id="InstallStation" Name="DataForgeClassroom" DisplayName="DataForge Classroom" Description="Reports classroom device availability and delivers visible screen-sharing invitations." Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT AUTHORITY\LocalService" Arguments="service" Vital="yes"/>
+          <ServiceControl Id="RunStation" Name="DataForgeClassroom" Start="install" Stop="both" Remove="uninstall" Wait="yes"/>
+        </Component>
+        <Component Id="StationConfig" Guid="43AFF998-B903-431A-A9D1-26EB4D1AF57C" Win64="yes">
+          <File Id="AppConfig" Source="$(var.Source)\Station.exe.config" KeyPath="yes"/>
+        </Component>
+        <Component Id="StudentLogin" Guid="D73F9643-7F9D-44F7-8522-A2DA1BCDE83B" Win64="yes">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="DataForge Classroom" Value="&quot;[INSTALLDIR]Station.exe&quot; tray" Type="string" KeyPath="yes"/>
+          <RegistryKey Root="HKLM" Key="SOFTWARE\DataForge\Classroom" ForceDeleteOnUninstall="yes"/>
+        </Component>
+      </Directory></Directory>
+      <Directory Id="ProgramMenuFolder"><Directory Id="MenuFolder" Name="DataForge Classroom">
+        <Component Id="Shortcuts" Guid="6ED5EE11-9D2B-41A1-A817-5B78A4982165" Win64="yes">
+          <Shortcut Id="PairShortcut" Name="DataForge 设备配对" Target="[INSTALLDIR]Station.exe" Arguments="pair" WorkingDirectory="INSTALLDIR"/>
+          <Shortcut Id="TrayShortcut" Name="DataForge 课堂共享" Target="[INSTALLDIR]Station.exe" Arguments="tray" WorkingDirectory="INSTALLDIR"/>
+          <RemoveFolder Id="RemoveMenu" On="uninstall"/>
+          <RegistryValue Root="HKLM" Key="SOFTWARE\DataForge\Classroom" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory></Directory>
+    </Directory>
+    <Feature Id="Main" Title="DataForge Classroom" Level="1"><ComponentRef Id="StationService"/><ComponentRef Id="StationConfig"/><ComponentRef Id="StudentLogin"/><ComponentRef Id="Shortcuts"/></Feature>
+  </Product>
+</Wix>

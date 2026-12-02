@@ -13,7 +13,8 @@
   window.fetch = async function(input, options = {}) {
     const url = new URL(input instanceof Request ? input.url : input, window.location.href);
     const method = (options.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (url.origin !== window.location.origin || ['GET','HEAD','OPTIONS'].includes(method)) return originalFetch(input, options);
+    if (url.origin !== window.location.origin || ['GET','HEAD','OPTIONS'].includes(method)
+        || (url.pathname.startsWith('/api/classroom/share/') && options.credentials === 'omit')) return originalFetch(input, options);
     // Clone requests before sending so a rejected CSRF request can be retried once, before any mutation occurs.
     const saved = input instanceof Request ? input.clone() : input;
     const send = async refresh => {
