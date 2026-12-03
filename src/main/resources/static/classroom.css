@@ -42,4 +42,29 @@ dialog input,dialog select,.cr-settings input { box-sizing:border-box; padding:8
 .cr-share { max-width:650px; margin:clamp(24px,9vh,100px) auto; padding:clamp(20px,4vw,40px); }
 .cr-share video { max-width:100%; max-height:35vh; margin-top:12px; border-radius:8px; }
 .cr-empty { padding:28px 0; color:#536a7d; }
+#policyDialog { max-width:min(calc(100vw - 24px),960px); max-height:calc(100dvh - 32px); overflow:auto; }
+#policyDialog h2,#policyDialog h3,#policyDialog h4 { margin:0; }
+#policyDialog .cr-heading > div { min-width:0; }
+.cr-policy-scope { margin-top:10px; }
+.cr-policy-section { border-top:1px solid #d9e2ea; margin-top:15px; padding-top:15px; }
+.cr-policy-search { max-width:320px; }
+.cr-table-scroll { max-width:100%; overflow-x:auto; margin:10px 0; }
+.cr-table-scroll table { width:100%; border-collapse:collapse; text-align:left; font-size:14px; }
+.cr-table-scroll th,.cr-table-scroll td { padding:8px 10px; border-bottom:1px solid #d9e2ea; vertical-align:top; overflow-wrap:anywhere; min-width:75px; }
+.cr-table-scroll th { background:#eef3f7; }
+.cr-table-scroll small { color:var(--df-muted,#536a7d); display:block; margin-top:4px; }
+.cr-policy-link { padding:0; border:0; color:var(--df-brand-hover); background:none; cursor:pointer; text-decoration:underline; }
+.cr-policy-tracks { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:12px 0; }
+.cr-policy-tracks fieldset,.cr-policy-rule { min-width:0; margin:0; border:1px solid #d9e2ea; border-radius:8px; padding:12px; }
+.cr-policy-tracks legend { font-weight:700; padding:0 5px; }
+.cr-policy-rule p { margin:5px 0; }
+.cr-policy-rule ul { margin:8px 0 0; padding-inline-start:22px; max-height:170px; overflow:auto; overflow-wrap:anywhere; }
+.cr-policy-options { max-height:230px; overflow:auto; }
+#policyDialog .cr-policy-options label { display:flex; gap:6px; align-items:baseline; font-weight:400; margin:6px 0; }
+.cr-policy-options input { flex:none; }
+#policyDialog textarea { width:100%; resize:vertical; box-sizing:border-box; padding:8px 10px; border:1px solid #b6c7d5; border-radius:6px; font:inherit; }
+#policyDialog :is(input,select,textarea) { min-width:0; }
+#policyDialog label .cr-muted { font-size:13px; font-weight:400; }
+#policyForm .cr-actions { margin-top:12px; }
 @media(max-width:700px){.cr-layout{grid-template-columns:1fr;gap:14px}.cr-page{padding:20px 12px}.cr-layout aside{padding:14px}#roomList{grid-template-columns:repeat(auto-fit,minmax(108px,1fr))}.cr-room{padding:14px}.cr-share{margin:20px 12px}}
+@media(max-width:600px){.cr-policy-tracks{grid-template-columns:1fr}#policyDialog{padding:14px}}

@@ -1,5 +1,9 @@
 package cn.datacraft.classroom;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.*;
 import java.security.Principal;
@@ -15,7 +19,12 @@ import org.springframework.web.server.ResponseStatusException;
 @org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
 public class ClassroomController {
     private final ClassroomService service;
-    ClassroomController(ClassroomService service) { this.service = service; }
+    private final ObjectReader policySyncReader;
+    ClassroomController(ClassroomService service, ObjectMapper json) {
+        this.service = service;
+        policySyncReader = json.readerFor(ClassroomPolicy.SyncInput.class)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS);
+    }
 
     record RoomInput(String name, int capacity) {}
     record GrantInput(String username) {}
@@ -29,6 +38,14 @@ public class ClassroomController {
 
     @GetMapping("/api/classroom/rooms/{room}")
     Object detail(@PathVariable String room, Principal user) { return service.detail(room, user.getName()); }
+
+    @GetMapping("/api/classroom/rooms/{room}/policy")
+    Object policy(@PathVariable String room, Principal user) { return service.usagePolicy(room, user.getName()); }
+
+    @GetMapping("/api/classroom/rooms/{room}/inventory")
+    Object inventory(@PathVariable String room, @RequestParam(required = false) String seatId, Principal user) {
+        return service.inventory(room, seatId, user.getName());
+    }
 
     @PostMapping("/api/classroom/rooms/{room}/invite")
     Object invite(@PathVariable String room, @RequestBody Selection input, Principal user) {
@@ -59,6 +76,21 @@ public class ClassroomController {
     @GetMapping("/api/admin/classrooms/{room}/history")
     Object history(@PathVariable String room) { return service.history(room); }
 
+    @PutMapping("/api/admin/classrooms/{room}/policy") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void publishPolicy(@PathVariable String room, @RequestBody ClassroomPolicy.Rules input, Principal user) {
+        service.publishPolicy(room, null, input, user.getName());
+    }
+
+    @PutMapping("/api/admin/classrooms/{room}/seats/{seat}/policy") @ResponseStatus(HttpStatus.NO_CONTENT)
+    void publishSeatPolicy(@PathVariable String room, @PathVariable String seat, @RequestBody ClassroomPolicy.Rules input, Principal user) {
+        service.publishPolicy(room, seat, input, user.getName());
+    }
+
+    @PostMapping("/api/admin/classrooms/{room}/inventory/scan")
+    Object scan(@PathVariable String room, @RequestBody(required = false) Selection input, Principal user) {
+        return Map.of("count", service.requestInventory(room, input == null ? null : input.seatId(), user.getName()));
+    }
+
     @PostMapping("/api/admin/classrooms/seats/{seat}/code")
     Object code(@PathVariable String seat) { return service.issue(seat); }
 
@@ -84,6 +116,19 @@ public class ClassroomController {
     @PostMapping("/api/classroom/device/heartbeat")
     Object heartbeat(HttpServletRequest request, @RequestBody Heartbeat input) {
         return service.heartbeat(bearer(request), input.version(), input.desktop());
+    }
+
+    @PostMapping(value = "/api/classroom/device/policy-sync", consumes = MediaType.APPLICATION_JSON_VALUE)
+    Object policySync(HttpServletRequest request) throws IOException {
+        String token = bearer(request);
+        int limit = ClassroomPolicy.MAX_SYNC_BYTES;
+        if (request.getContentLengthLong() > limit) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+        byte[] bytes = request.getInputStream().readNBytes(limit + 1);
+        if (bytes.length > limit) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+        ClassroomPolicy.SyncInput input;
+        try { input = policySyncReader.readValue(bytes); }
+        catch (JsonProcessingException ex) { throw new IllegalArgumentException("客户端使用策略报文格式无效"); }
+        return service.policySync(token, input);
     }
 
     @GetMapping("/api/classroom/share/invitation")

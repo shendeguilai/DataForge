@@ -17,9 +17,14 @@ if (-not $WixBin) {
 }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $source = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | ForEach-Object FullName
-& $csc /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$outDir\Station.exe" /reference:System.ServiceProcess.dll,System.Web.Extensions.dll,System.Windows.Forms.dll,System.Drawing.dll $source
-if ($LASTEXITCODE) { throw 'Windows client compilation failed' }
+$compilerOptions = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+    '/reference:System.ServiceProcess.dll,System.Web.Extensions.dll,System.Windows.Forms.dll,System.Drawing.dll,System.Management.dll,System.Xml.dll,System.Xml.Linq.dll')
+foreach ($entry in @('Station', 'StationSetup')) {
+    & $csc @compilerOptions "/main:DataForge.Classroom.$entry" "/out:$outDir\$entry.exe" $source
+    if ($LASTEXITCODE) { throw "Windows $entry compilation failed" }
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Station.exe.config') -Destination $outDir -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ClassroomAppLocker.ps1') -Destination $outDir -Force
 & (Join-Path $WixBin 'candle.exe') -nologo "-dSource=$outDir" -out "$outDir\Product.wixobj" (Join-Path $PSScriptRoot 'Product.wxs')
 if ($LASTEXITCODE) { throw 'WiX compilation failed' }
 $msi = Join-Path $outDir 'DataForge-Classroom-x64.msi'

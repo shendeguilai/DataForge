@@ -1,0 +1,37 @@
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	https_port 8443
+	default_sni {$DATAFORGE_GATEWAY_HOST}
+	servers :8443 {
+		protocols h1 h2
+	}
+}
+
+(dataforge_upstream) {
+	reverse_proxy app:8080 {
+		header_up Host {args[1]}
+		header_up X-Forwarded-Proto {args[0]}
+		header_up -Forwarded
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Port
+	}
+}
+
+http://:8080 {
+	@credentials path /api/auth/login /api/auth/register /api/auth/password
+	respond @credentials 403
+	import dataforge_upstream http {$DATAFORGE_GATEWAY_HOST}:{$DATAFORGE_GATEWAY_HTTP_PORT}
+}
+
+https://{$DATAFORGE_GATEWAY_HOST} {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+			disable_http_challenge
+		}
+	}
+	import dataforge_upstream https {$DATAFORGE_GATEWAY_HOST}
+}

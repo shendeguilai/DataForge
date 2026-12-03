@@ -3,7 +3,30 @@
 本文档适用于单台 Linux 服务器，使用 Docker Compose 运行 DataForge、CSP Paper Studio 内部服务与 PostgreSQL。代码固定放在 `/opt/dataforge/app`，数据库、生成文件、备份和密钥全部位于 Git 仓库之外，因此后续 `git pull` 不会覆盖生产数据。
 
 > [!WARNING]
-> 当前 8080 提供的是明文 HTTP，账号密码会以未加密连接传输。必须用云安全组或服务器防火墙把 8080 限制为可信来源 IP。应用会编译并运行用户提交的 C++，目前没有任务级 gVisor 沙箱，只允许受控用户。PostgreSQL 5432 不得开放到公网。
+> HTTP 8080 是明文入口。启用下节网关后，8080 提供公开功能，账号和课堂管理使用 HTTPS 443。尚未启用 HTTPS 的旧部署应把 8080 限制到可信网络。PostgreSQL 5432 不得开放到公网。
+
+## 教室 HTTPS 网关
+
+阿里云 `8.148.185.99` 的一键发布先核对实例公网 IPv4。脚本从本机地址或 ECS IMDSv2 的 `eipv4`、`public-ipv4` 读取地址。明确匹配时自动启用内置网关，探测失败时会在停机前报错。其他服务器可在生产配置中填写经核实的 `DATAFORGE_MANAGED_HTTPS_HOST`，也可设为 `off` 沿用现有入口。已有外部 HTTPS 反向代理的部署可设置 `DATAFORGE_PUBLIC_HTTPS_ORIGIN`，并配套配置其专用可信代理地址。 [ECS 实例元数据](https://www.alibabacloud.com/help/en/ecs/user-guide/view-instance-metadata/)
+
+首次部署前，在阿里云安全组和宿主机防火墙为该实例新增 TCP 443 入站，保留现有 8080 规则。证书由官方 Caddy 申请和续签，使用 Let's Encrypt `shortlived` IPv4 证书和 TLS-ALPN-01，入站只使用新增的 TCP 443。Caddy 及配置随已验证的应用镜像走既有 GHCR/ACR 发布，服务器无需新增镜像仓库。启用内置网关需要支持 `!reset` 的 Docker Compose v2.24.4 或更新版本。 [Let's Encrypt 短期证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/) [Compose 合并规则](https://docs.docker.com/reference/compose-file/merge/)
+
+网关接管 HTTP 和 HTTPS 两个对外端口。应用容器的 8080 仅在 Compose 网络内可达。网关覆盖请求的协议头，应用仅信任网关在专用网段 `172.30.73.0/29` 的固定地址 `172.30.73.2`。公网入口使用固定 HTTPS 登录跳转和安全会话 Cookie，并保留同一主机的 HTTP 8080 公共功能。TLS 私钥和 ACME 状态保存在 Docker 命名卷 `dataforge_gateway-state` 内。重启与镜像切换会复用该卷，清理容器时需保留它。
+
+发布脚本保留现有停机备份流程。8080 公共端点、受信证书的 443 健康检查和转发隔离检查通过后才更新部署版本。若首次网关启动失败，会释放 8080 并恢复旧镜像的直接入口；若上一版已有网关，会尝试恢复旧镜像和网关。回退至不含 Caddy 的备份会停掉网关，再恢复原入口，证书卷继续保留。部署失败的自动回退恢复容器，数据库和运行目录的恢复由管理员确认后另行执行。
+
+当签发失败时，从独立外部网络核对 `8.148.185.99:443` 是否可达，在服务器控制台查看网关容器日志，并检查安全组、宿主机防火墙和 443 端口归属。验证命令如下，`curl` 应按系统信任验证证书。
+
+```bash
+curl --fail https://8.148.185.99/actuator/health
+curl --fail http://8.148.185.99:8080/tools.html
+curl --silent --output /dev/null --write-out '%{http_code}\n' \
+  -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' \
+  --data '{"version":"transport-check"}' http://8.148.185.99:8080/api/classroom/device/heartbeat
+docker ps -a --filter label=com.docker.compose.service=gateway
+```
+
+伪造转发头的 HTTP 检查应返回 403。开课前从 `https://8.148.185.99/classroom.html` 登录，检查配对、下载和预览。
 
 ## 1. 目录与数据归属
 

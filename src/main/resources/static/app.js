@@ -153,7 +153,13 @@ function enterAnonymous() {
   if ($('#recentJobs')) $('#recentJobs').replaceChildren(Object.assign(document.createElement('p'), {className: 'empty', textContent: '登录后查看你的生成记录'}));
 }
 
-function showAuth(tab = 'login', message, trigger) {
+async function showAuth(tab = 'login', message, trigger) {
+  try {
+    if (await window.DataForgeAuth?.redirectToSecureLogin(tab)) return;
+  } catch (error) {
+    UI.toast(error.message, {variant:'error'});
+    return;
+  }
   switchAuthTab(tab);
   if (message) $('#authHint').textContent = message;
   UI.openDialog($('#authView'), trigger);

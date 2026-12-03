@@ -1,5 +1,6 @@
 package cn.datacraft.web;
 
+import cn.datacraft.config.PublicHttps;
 import cn.datacraft.user.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.*;
@@ -19,8 +20,11 @@ import java.util.Map;
 public class AuthController {
     private final UserService users;
     private final AuthenticationManager authenticationManager;
-    public AuthController(UserService users, AuthenticationManager authenticationManager) {
-        this.users = users; this.authenticationManager = authenticationManager;
+    private final PublicHttps publicHttps;
+    public AuthController(UserService users, AuthenticationManager authenticationManager, PublicHttps publicHttps) {
+        this.users = users;
+        this.authenticationManager = authenticationManager;
+        this.publicHttps = publicHttps;
     }
 
     @PostMapping("/register")
@@ -42,6 +46,7 @@ public class AuthController {
         SecurityContextHolder.setContext(context);
         request.getSession(true);
         request.changeSessionId();
+        publicHttps.markLogin(request);
         new HttpSessionSecurityContextRepository().saveContext(context, request, response);
         return view(users.requireByUsername(auth.getName()));
     }
@@ -53,6 +58,13 @@ public class AuthController {
     }
     @GetMapping("/csrf") public Map<String,String> csrf(org.springframework.security.web.csrf.CsrfToken token) {
         return Map.of("token",token.getToken(),"headerName",token.getHeaderName());
+    }
+
+    @GetMapping("/transport")
+    public Map<String, String> transport(HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String origin = publicHttps.origin();
+        return origin == null ? Map.of() : Map.of("httpsOrigin", origin);
     }
 
     @PutMapping("/password")

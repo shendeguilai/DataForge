@@ -38,6 +38,7 @@
   }
   const clock = ms => ms ? new Date(ms).toLocaleTimeString('zh-CN',{hour12:false}) : '—';
   const stamp = ms => ms ? new Date(ms).toLocaleString('zh-CN',{hour12:false}) : '—';
+  const usage = window.ClassroomPolicyUI({api,tag,stamp,roomPath,adminPath});
   function clearFrame(card) {
     card.key = '';
     clearTimeout(card.expiry);
@@ -54,6 +55,7 @@
   }
   function choose(id) {
     selected = id; detail = null;
+    usage.close();
     resetCards(); el('roomBody').hidden = true;
     el('history').replaceChildren(); el('roomAdmin').open = false;
     if (el('deviceDialog').open) el('deviceDialog').close();
@@ -80,8 +82,10 @@
     const title = tag('strong'), status = tag('span', undefined,'cr-status'), img = tag('img'), caption = tag('span');
     img.alt = '本次课堂共享的最新画面'; img.hidden = true;
     const meta = tag('p', undefined,'cr-meta'), footer = tag('footer'), invite = tag('button'), manage = tag('button','设备管理');
-    thumb.append(img,caption); header.append(title,status); footer.append(invite,manage); node.append(header,thumb,meta,footer);
-    const card = {node,title,status,img,caption,meta,invite,manage,seat:null,key:''};
+    const policies = tag('button','软件与策略');
+    policies.onclick = () => usage.open(detail.room,id,admin);
+    thumb.append(img,caption); header.append(title,status); footer.append(invite,policies,manage); node.append(header,thumb,meta,footer);
+    const card = {node,title,status,img,caption,meta,invite,manage,policies,seat:null,key:''};
     invite.onclick = action(async () => {
       const s = card.seat;
       if (s.visit && (s.mine || admin)) await api(roomPath+'/'+selected+'/finish','POST',{seatId:id});
@@ -132,6 +136,7 @@
       c.invite.textContent = s.visit ? (s.mine || admin ? '结束预览' : '其他教师正在使用') : '邀请预览';
       c.invite.disabled = s.visit ? !(s.mine || admin) : !s.desktopReady;
       c.manage.hidden = !admin;
+      c.policies.hidden = !s.paired;
       loadFrame(c,s,data.serverTime);
     }
     if (admin) {
@@ -155,7 +160,7 @@
       const dashboard = await api(roomPath);
       if (request !== revision) return;
       rooms = dashboard.rooms; admin = dashboard.admin;
-      if (!rooms.some(r => r.id === selected)) { selected = rooms[0]?.id || null; resetCards(); detail = null; }
+      if (!rooms.some(r => r.id === selected)) { selected = rooms[0]?.id || null; usage.close(); resetCards(); detail = null; }
       drawRooms();
       if (selected) {
         const state = await api(roomPath+'/'+selected);
@@ -170,6 +175,7 @@
       el('roomList').replaceChildren(); el('adminTools').hidden = true;
       el('emptyState').textContent = '无法读取教室状态。'+e.message;
       if (el('deviceDialog').open) el('deviceDialog').close();
+      usage.close();
     } finally { if (request === revision && !document.hidden) refreshTimer = setTimeout(refresh,4000); }
   }
   async function openDevice(seat) {
@@ -206,6 +212,7 @@
     message('已向 '+result.count+' 台可用学生机发出邀请。'); await refresh();
   });
   el('endLesson').onclick = action(async () => { await api(roomPath+'/'+selected+'/finish','POST',{}); await refresh(); });
+  el('openPolicies').onclick = () => usage.open(detail.room,null,admin);
   el('createRoom').onclick = () => el('createDialog').showModal();
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
   el('createForm').onsubmit = action(async event => {
@@ -230,6 +237,6 @@
     if (document.hidden) { ++revision; clearTimeout(refreshTimer); for (const card of cards.values()) clearFrame(card); }
     else refresh();
   });
-  window.addEventListener('pagehide', resetCards);
+  window.addEventListener('pagehide', () => { usage.close(); resetCards(); });
   refresh();
 })();

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -14,6 +15,7 @@ namespace DataForge.Classroom {
         private readonly object gate = new object();
         private readonly AutoResetEvent wake = new AutoResetEvent(false);
         private volatile bool stopping;
+        private readonly PolicySync policySync = new PolicySync();
         private bool locked, connected;
         private string desktop, status = "等待设备配对";
         private DateTime lastPoll, lastReply, offerEnds;
@@ -33,12 +35,14 @@ namespace DataForge.Classroom {
             stopping = false;
             worker = new Thread(HeartbeatLoop) {IsBackground=true}; worker.Start();
             new Thread(PipeLoop) {IsBackground=true}.Start();
+            policySync.Start();
         }
         protected override void OnShutdown() { OnStop(); }
         protected override void OnStop() {
             stopping = true;
             lock (gate) { connected = false; desktop = null; offer = null; if (listening != null) listening.Dispose(); }
             wake.Set();
+            policySync.Stop();
             if (worker != null) worker.Join(6500);
         }
         private void ResetDesktop() {
@@ -74,6 +78,7 @@ namespace DataForge.Classroom {
             DateTime next = DateTime.MinValue;
             while (true) {
                 bool final = stopping;
+                Identity identity = null;
                 try {
                     string local;
                     lock (gate) {
@@ -82,7 +87,7 @@ namespace DataForge.Classroom {
                         }
                         local = final ? null : desktop;
                     }
-                    var identity = Station.ReadIdentity("Connection");
+                    identity = Station.ReadIdentity("Connection");
                     if (identity != null && (final || DateTime.UtcNow >= next || local != sentDesktop || sentKey != identity.key)) {
                         var reply = Station.Post<Pulse>(identity.site, "/api/classroom/device/heartbeat",
                             new {version=Station.Version,desktop=local},identity.key);
@@ -96,7 +101,14 @@ namespace DataForge.Classroom {
                             status = "设备已连接 DataForge";
                         }
                     }
-                } catch (Exception) {
+                } catch (Exception error) {
+                    var connectionError = error as WebException;
+                    var response = connectionError == null ? null : connectionError.Response as HttpWebResponse;
+                    if (response != null) {
+                        if (identity != null && (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden))
+                            policySync.HeartbeatRevoked(identity);
+                        response.Dispose();
+                    }
                     lock (gate) { status = "网站连接失败或设备凭据已撤销"; offer = null; }
                     next = DateTime.UtcNow.AddSeconds(5);
                     // Retry on the normal wake cycle. The local UI never receives a long-lived device key.

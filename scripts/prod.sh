@@ -4,6 +4,8 @@ set -Eeuo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 COMPOSE_FILE="$REPO_ROOT/compose.prod.yml"
+GATEWAY_COMPOSE_FILE="$REPO_ROOT/deploy/compose.gateway.yml"
+CLASSROOM_PUBLIC_IP=8.148.185.99
 ENV_FILE=${DATAFORGE_ENV_FILE:-/etc/dataforge/dataforge.env}
 
 die() {
@@ -99,13 +101,137 @@ ensure_execution_secret() {
 }
 
 compose() {
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+  local files=(-f "$COMPOSE_FILE")
+  if [[ -n ${DATAFORGE_GATEWAY_HOST:-} && -f "$GATEWAY_COMPOSE_FILE" ]]; then
+    files+=(-f "$GATEWAY_COMPOSE_FILE")
+  fi
+  docker compose --env-file "$ENV_FILE" "${files[@]}" "$@"
 }
 
 compose_tagged() {
   local tag=$1
   shift
-  DATAFORGE_IMAGE_TAG="$tag" docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+  DATAFORGE_IMAGE_TAG="$tag" compose "$@"
+}
+
+ipv4() {
+  local octet octets
+  [[ $1 =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+  IFS=. read -r -a octets <<< "$1"
+  for octet in "${octets[@]}"; do (( octet <= 255 )) || return 1; done
+}
+
+detect_classroom_gateway() {
+  local metadata=http://100.100.100.200/latest token path address known=false
+  if command -v ip >/dev/null 2>&1 && [[ -n $(ip -4 -o addr show to "$CLASSROOM_PUBLIC_IP/32" 2>/dev/null) ]]; then
+    printf '%s\n' "$CLASSROOM_PUBLIC_IP"
+    return
+  fi
+  token=$(curl -q --fail --silent --noproxy '*' --max-time 3 --request PUT \
+    --header 'X-aliyun-ecs-metadata-token-ttl-seconds: 30' "$metadata/api/token") || return 1
+  [[ -n "$token" ]] || return 1
+  for path in eipv4 public-ipv4; do
+    address=$(curl -q --fail --silent --noproxy '*' --max-time 3 --header @- \
+      "$metadata/meta-data/$path" <<< "X-aliyun-ecs-metadata-token: $token") || continue
+    ipv4 "$address" || continue
+    if [[ "$address" == "$CLASSROOM_PUBLIC_IP" ]]; then
+      printf '%s\n' "$address"
+      return
+    fi
+    known=true
+  done
+  [[ "$known" == true ]]
+}
+
+gateway_containers() {
+  docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-dataforge}" \
+    --filter 'label=com.docker.compose.service=gateway' "$@"
+}
+
+running_gateway_host() {
+  gateway_containers --format '{{.Label "cn.datacraft.gateway.host"}}'
+}
+
+configure_gateway() {
+  local pinned=$1 previous=$2 host=${DATAFORGE_MANAGED_HTTPS_HOST:-}
+  if [[ -z "$host" ]]; then
+    if [[ -n ${DATAFORGE_PUBLIC_HTTPS_ORIGIN:-} ]]; then
+      echo "沿用配置中的外部 HTTPS 入口，不启动内置网关。"
+    elif [[ -n "$pinned" ]]; then
+      host=$(detect_classroom_gateway) ||
+        die "无法确认本机公网地址是否为 $CLASSROOM_PUBLIC_IP，未启用 HTTPS 443。请核对 ECS 实例元数据或管理配置；旧服务仍在运行。"
+      if [[ -z "$host" ]]; then echo "本机公网地址与课堂地址不符，沿用现有 HTTP 部署方式。"; fi
+    else
+      host=$previous
+    fi
+  elif [[ "$host" == off ]]; then
+    host=''
+    echo "已按配置停用内置 HTTPS 网关。"
+  fi
+  if [[ -n "$host" ]]; then
+    ipv4 "$host" || die "DATAFORGE_MANAGED_HTTPS_HOST 必须是 IPv4 地址或 off"
+    [[ "$PUBLIC_PORT" != 443 ]] || die 'HTTP 入口端口不能与 HTTPS 443 相同'
+    echo "HTTPS 网关目标：https://$host，保留 HTTP $PUBLIC_PORT 公共入口。"
+  fi
+  export DATAFORGE_GATEWAY_HOST="$host"
+}
+
+prepare_gateway() {
+  [[ -n ${DATAFORGE_GATEWAY_HOST:-} ]] || return 0
+  local image="${DATAFORGE_REGISTRY_PREFIX:-}dataforge:$1"
+  docker run --rm --network none --read-only --tmpfs /tmp --entrypoint /usr/local/bin/caddy \
+    -e "DATAFORGE_GATEWAY_HOST=$DATAFORGE_GATEWAY_HOST" -e "DATAFORGE_GATEWAY_HTTP_PORT=$PUBLIC_PORT" \
+    -e XDG_DATA_HOME=/tmp -e XDG_CONFIG_HOME=/tmp "$image" \
+    adapt --config /etc/dataforge/Caddyfile --adapter caddyfile --validate >/dev/null
+}
+
+check_gateway_configuration() {
+  [[ -n ${DATAFORGE_GATEWAY_HOST:-} ]] || return 0
+  compose config --quiet || die 'HTTPS 网关需要支持 !reset 的 Docker Compose v2'
+  if [[ -z "$1" ]] && command -v ss >/dev/null 2>&1 && [[ -n $(ss -H -ltn 'sport = :443' 2>/dev/null) ]]; then
+    die '宿主机已有服务监听 443，旧服务仍在运行。请在服务器控制台核对端口归属。'
+  fi
+}
+
+stop_gateway() {
+  local running
+  running=$(gateway_containers --quiet) || return 1
+  [[ -n "$running" ]] || return 0
+  local ids
+  readarray -t ids <<< "$running"
+  docker stop "${ids[@]}" >/dev/null
+}
+
+start_gateway() {
+  [[ -n ${DATAFORGE_GATEWAY_HOST:-} ]] || return 0
+  compose_tagged "$1" up -d --no-build --pull never --no-deps gateway
+}
+
+wait_for_gateway() {
+  local host=${DATAFORGE_GATEWAY_HOST:-}
+  [[ -n "$host" ]] || return 0
+  local public="http://127.0.0.1:$PUBLIC_PORT" secure="https://$host" attempts=45 code phase='HTTP 公共入口未返回健康状态'
+  local options=(--silent --noproxy '*' --max-time 5)
+  local connection=(--connect-to "$host:443:127.0.0.1:443")
+  local probe=(-o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{"version":"transport-check"}')
+  echo "等待 443 上可验证的公开证书及网关健康检查。"
+  while (( attempts > 0 )); do
+    if curl "${options[@]}" --fail "$public/actuator/health" | grep '"status":"UP"' >/dev/null; then
+      phase='HTTPS 健康检查未通过，请检查公网 443 是否允许 TLS-ALPN 签发，以及宿主机和云防火墙'
+      if curl "${options[@]}" "${connection[@]}" --fail "$secure/actuator/health" | grep '"status":"UP"' >/dev/null; then
+        phase='HTTP/HTTPS 转发隔离检查未通过'
+        code=$(curl "${options[@]}" "${probe[@]}" -H 'X-Forwarded-Proto: https' "$public/api/classroom/device/heartbeat") || code=''
+        if [[ "$code" == 403 ]]; then
+          code=$(curl "${options[@]}" "${connection[@]}" "${probe[@]}" "$secure/api/classroom/device/heartbeat") || code=''
+          if [[ "$code" == 401 ]]; then return 0; fi
+        fi
+      fi
+    fi
+    sleep 3
+    attempts=$((attempts - 1))
+  done
+  echo "$phase。请在服务器控制台查看网关日志。" >&2
+  return 1
 }
 
 uses_registry_images() {
@@ -203,13 +329,22 @@ wait_for_database() {
 wait_for_application() {
   local attempts=60
   while (( attempts > 0 )); do
-    if curl --fail --silent --max-time 5 "http://127.0.0.1:${PUBLIC_PORT}/actuator/health" | grep '"status":"UP"' >/dev/null; then
+    if application_health | grep '"status":"UP"' >/dev/null; then
       return 0
     fi
     sleep 2
     attempts=$((attempts - 1))
   done
   return 1
+}
+
+application_health() {
+  local check=(curl --fail --silent --noproxy '*' --max-time 5)
+  if [[ -n ${DATAFORGE_GATEWAY_HOST:-} ]]; then
+    compose exec -T app "${check[@]}" http://127.0.0.1:8080/actuator/health
+  else
+    "${check[@]}" "http://127.0.0.1:${PUBLIC_PORT}/actuator/health"
+  fi
 }
 
 wait_for_csp_studio() {
@@ -288,7 +423,7 @@ deploy() {
   require_command git
   require_command curl
   [[ -z $(git -C "$REPO_ROOT" status --porcelain) ]] || die "Git 工作区有未提交改动，拒绝部署"
-  local previous_commit next_commit pinned=${1:-}
+  local previous_commit next_commit previous_gateway pinned=${1:-}
   previous_commit=$(current_deployed_commit)
 
   if [[ -n "$pinned" ]]; then
@@ -297,20 +432,27 @@ deploy() {
   else
     git -C "$REPO_ROOT" pull --ff-only
   fi
+  previous_gateway=$(running_gateway_host) || die '无法读取当前网关状态'
+  configure_gateway "$pinned" "$previous_gateway"
+  check_gateway_configuration "$previous_gateway"
   ensure_execution_secret
   next_commit=$(git -C "$REPO_ROOT" rev-parse HEAD)
   prepare_release_images "$next_commit"
+  prepare_gateway "$next_commit" || die 'HTTPS 网关镜像检查失败，旧服务仍在运行'
   start_database
   wait_for_database
 
   stop_optional_judge
   compose stop app csp-studio >/dev/null 2>&1 || true
   if backup_before_deploy "$pinned" \
+      && { [[ -n ${DATAFORGE_GATEWAY_HOST:-} || -z "$previous_gateway" ]] || stop_gateway; } \
       && start_tagged_service "$next_commit" csp-studio \
       && wait_for_csp_studio \
       && start_tagged_service "$next_commit" generation-runner \
       && start_tagged_service "$next_commit" app \
       && wait_for_application \
+      && start_gateway "$next_commit" \
+      && wait_for_gateway \
       && start_optional_judge "$next_commit"; then
     printf '%s\n' "$next_commit" > "$STATE_FILE"
     cleanup_old_backups
@@ -320,6 +462,10 @@ deploy() {
 
   echo "新版本启动失败，尝试恢复旧镜像：$previous_commit" >&2
   stop_optional_judge
+  if [[ -z "$previous_gateway" && -n ${DATAFORGE_GATEWAY_HOST:-} ]]; then
+    stop_gateway || true
+  fi
+  export DATAFORGE_GATEWAY_HOST="$previous_gateway"
   if uses_registry_images; then
     compose_tagged "$previous_commit" pull app || true
   fi
@@ -328,11 +474,13 @@ deploy() {
   # 首次引入 CSP 服务时，旧提交没有对应的 Python 镜像。旧版 Java 应用
   # 也不会访问该服务，因此保留当前 CSP 容器，仅恢复旧版 app 镜像。
   compose_tagged "$previous_commit" up -d --no-build --pull never --no-deps app || true
+  start_gateway "$previous_commit" || true
   # Restart the existing judge container even if failure happened before its upgrade.
   if [[ "$CSP_SIM_ENABLED" == true ]]; then
     compose --profile csp-sim start csp-judge-worker || true
   fi
   wait_for_application || true
+  wait_for_gateway || true
   die "部署失败。数据库若已执行不兼容迁移，请使用部署前备份执行 restore"
 }
 
@@ -359,16 +507,27 @@ restore_backup() {
   [[ -n ${git_commit:-} ]] || die "备份清单缺少 git_commit"
   [[ -z $(git -C "$REPO_ROOT" status --porcelain) ]] || die "Git 工作区有未提交改动，拒绝恢复"
 
+  local previous_gateway
+  previous_gateway=$(running_gateway_host) || die '无法读取当前网关状态'
+  if git -C "$REPO_ROOT" cat-file -e "${git_commit}:deploy/compose.gateway.yml" 2>/dev/null; then
+    configure_gateway '' "$previous_gateway"
+    check_gateway_configuration "$previous_gateway"
+  else
+    export DATAFORGE_GATEWAY_HOST=''
+  fi
+
   # 先确认目标版本镜像可用，再停止应用和恢复数据。额外的本地标签兼容
   # 尚未支持 DATAFORGE_REGISTRY_PREFIX 的历史 Compose 文件。
   if uses_registry_images; then
     cache_registry_images_with_local_tags "$git_commit"
+    prepare_gateway "$git_commit" || die 'HTTPS 网关镜像检查失败，尚未恢复数据库'
   fi
 
   start_database
   wait_for_database
   stop_optional_judge
   compose stop app csp-studio >/dev/null 2>&1 || true
+  if [[ -z ${DATAFORGE_GATEWAY_HOST:-} && -n "$previous_gateway" ]]; then stop_gateway; fi
   compose exec -T -e PGPASSWORD="$POSTGRES_PASSWORD" db \
     pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-privileges \
     < "$source/database.dump"
@@ -394,6 +553,7 @@ restore_backup() {
     if compose_has_csp_studio; then
       compose_tagged "$git_commit" build csp-studio
     fi
+    prepare_gateway "$git_commit" || die 'HTTPS 网关镜像检查失败'
   fi
   if compose_has_csp_studio; then
     start_tagged_service "$git_commit" csp-studio
@@ -408,6 +568,8 @@ restore_backup() {
   fi
   start_tagged_service "$git_commit" app
   wait_for_application || die "数据已恢复，但对应应用版本未通过健康检查"
+  start_gateway "$git_commit"
+  wait_for_gateway || die '数据已恢复，HTTPS 网关尚未通过检查'
   start_optional_judge "$git_commit"
   printf '%s\n' "$git_commit" > "$STATE_FILE"
   echo "恢复完成：$backup_id；恢复前 runtime 保留在 $safety_path"
@@ -418,16 +580,21 @@ import_h2() {
     die "请把旧 dataforge.mv.db 放到 $DATAFORGE_MIGRATION_DIR"
   [[ -d "$DATAFORGE_MIGRATION_DIR/runtime" ]] ||
     die "请把旧 runtime 目录放到 $DATAFORGE_MIGRATION_DIR/runtime"
-  local tag
+  local tag previous_gateway
   tag=$(git -C "$REPO_ROOT" rev-parse HEAD)
+  previous_gateway=$(running_gateway_host) || die '无法读取当前网关状态'
+  configure_gateway '' "$previous_gateway"
+  check_gateway_configuration "$previous_gateway"
   if compose_has_service generation-build generation-runner; then
     ensure_execution_secret
   fi
   prepare_release_images "$tag"
+  prepare_gateway "$tag" || die 'HTTPS 网关镜像检查失败'
   start_database
   wait_for_database
   stop_optional_judge
   compose stop app csp-studio >/dev/null 2>&1 || true
+  if [[ -z ${DATAFORGE_GATEWAY_HOST:-} && -n "$previous_gateway" ]]; then stop_gateway; fi
   DATAFORGE_IMAGE_TAG="$tag" compose --profile tools run --rm importer
   start_tagged_service "$tag" csp-studio
   wait_for_csp_studio || die "迁移完成，但 CSP Paper Studio 服务未通过健康检查"
@@ -436,6 +603,8 @@ import_h2() {
   fi
   start_tagged_service "$tag" app
   wait_for_application || die "迁移完成，但应用未通过健康检查"
+  start_gateway "$tag"
+  wait_for_gateway || die '迁移完成，HTTPS 网关尚未通过检查'
   start_optional_judge "$tag"
   printf '%s\n' "$tag" > "$STATE_FILE"
   echo "H2 数据迁移及应用启动完成"
@@ -457,6 +626,8 @@ reset_admin_password() {
 }
 
 show_status() {
+  DATAFORGE_GATEWAY_HOST=$(running_gateway_host)
+  export DATAFORGE_GATEWAY_HOST
   compose ps
   echo "部署提交：$(current_deployed_commit)"
   curl --fail --silent "http://127.0.0.1:${PUBLIC_PORT}/actuator/health" || true

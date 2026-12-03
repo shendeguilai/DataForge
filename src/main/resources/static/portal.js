@@ -7,19 +7,21 @@ window.DataForgePortal = {get state() { return portalAuthState; }, get user() { 
 
 async function portalBoot() {
   ensurePortalAuthView();
-  const queryNext = safePortalNext(new URLSearchParams(window.location.search).get('next'));
+  const query = new URLSearchParams(window.location.search);
+  const queryNext = safePortalNext(query.get('next'));
+  const authTab = query.get('auth');
   portalPendingHref = queryNext;
   bindPortalEvents();
   try {
     const user = await portalRequest('/api/auth/me');
     showPortalUser(user);
-    if (queryNext && new URLSearchParams(window.location.search).get('auth') === 'login') {
+    if (queryNext && ['login','register'].includes(authTab)) {
       window.setTimeout(() => { window.location.href = queryNext; }, 0);
     }
   } catch (error) {
     if (error.status === 401) {
       showPortalAnonymous();
-      if (new URLSearchParams(window.location.search).get('auth') === 'login') showPortalAuth('login');
+      if (['login','register'].includes(authTab)) showPortalAuth(authTab);
     } else {
       portalAuthState = 'unavailable';
       portalUI.toast('暂时无法确认登录状态，请检查网络后刷新重试。', {variant: 'error'});
@@ -118,7 +120,13 @@ function bindPortalEvents() {
   });
 }
 
-function showPortalAuth(tab = 'login', trigger) {
+async function showPortalAuth(tab = 'login', trigger) {
+  try {
+    if (await window.DataForgeAuth?.redirectToSecureLogin(tab, portalPendingHref || window.location.pathname)) return;
+  } catch (error) {
+    portalUI.toast(error.message, {variant:'error'});
+    return;
+  }
   switchPortalAuthTab(tab);
   portalUI.openDialog(portal$('#portalAuthView'), trigger);
   window.setTimeout(() => portal$(tab === 'register' ? '#portalRegisterUsername' : '#portalLoginUsername')?.focus(), 0);

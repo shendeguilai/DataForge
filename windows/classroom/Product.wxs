@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="7110AD47-2954-40AA-BDE9-B46725FC7A2D" Name="DataForge Classroom" Language="2052" Codepage="936" Version="1.0.0" Manufacturer="DataForge" UpgradeCode="6D210ECF-7619-4B70-989A-526F0396092D">
+  <Product Id="112C1F83-9387-4BD0-B972-5A28D45F3976" Name="DataForge Classroom" Language="2052" Codepage="936" Version="1.1.0" Manufacturer="DataForge" UpgradeCode="6D210ECF-7619-4B70-989A-526F0396092D">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" SummaryCodepage="936" Description="DataForge Classroom for Windows"/>
     <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="Uninstall the newer version before installing this version."/>
     <MediaTemplate EmbedCab="yes"/>
@@ -12,9 +12,17 @@
           <File Id="StationExe" Source="$(var.Source)\Station.exe" KeyPath="yes"/>
           <ServiceInstall Id="InstallStation" Name="DataForgeClassroom" DisplayName="DataForge Classroom" Description="Reports classroom device availability and delivers visible screen-sharing invitations." Type="ownProcess" Start="auto" ErrorControl="normal" Account="NT AUTHORITY\LocalService" Arguments="service" Vital="yes"/>
           <ServiceControl Id="RunStation" Name="DataForgeClassroom" Start="install" Stop="both" Remove="uninstall" Wait="yes"/>
+          <ServiceInstall Id="InstallPolicy" Name="DataForgeClassroomPolicy" DisplayName="DataForge Classroom Policy" Description="Applies validated classroom settings to the student account selected by a local administrator." Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Arguments="policy-service" Vital="yes"/>
+          <ServiceControl Id="RunPolicy" Name="DataForgeClassroomPolicy" Start="install" Stop="both" Remove="uninstall" Wait="yes"/>
         </Component>
         <Component Id="StationConfig" Guid="43AFF998-B903-431A-A9D1-26EB4D1AF57C" Win64="yes">
           <File Id="AppConfig" Source="$(var.Source)\Station.exe.config" KeyPath="yes"/>
+        </Component>
+        <Component Id="AppLockerScript" Guid="B3FD34BE-1CF1-46C6-9B73-3674357CED27" Win64="yes">
+          <File Id="AppLockerScriptFile" Source="$(var.Source)\ClassroomAppLocker.ps1" KeyPath="yes"/>
+        </Component>
+        <Component Id="StationSetup" Guid="B39A204A-B6AA-4FD2-A6A9-672090631853" Win64="yes">
+          <File Id="StationSetupExe" Source="$(var.Source)\StationSetup.exe" KeyPath="yes"/>
         </Component>
         <Component Id="StudentLogin" Guid="D73F9643-7F9D-44F7-8522-A2DA1BCDE83B" Win64="yes">
           <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="DataForge Classroom" Value="&quot;[INSTALLDIR]Station.exe&quot; tray" Type="string" KeyPath="yes"/>
@@ -25,11 +33,20 @@
         <Component Id="Shortcuts" Guid="6ED5EE11-9D2B-41A1-A817-5B78A4982165" Win64="yes">
           <Shortcut Id="PairShortcut" Name="DataForge 设备配对" Target="[INSTALLDIR]Station.exe" Arguments="pair" WorkingDirectory="INSTALLDIR"/>
           <Shortcut Id="TrayShortcut" Name="DataForge 课堂共享" Target="[INSTALLDIR]Station.exe" Arguments="tray" WorkingDirectory="INSTALLDIR"/>
+          <Shortcut Id="PolicyShortcut" Name="DataForge 本机策略管理与恢复" Target="[INSTALLDIR]Station.exe" Arguments="policy-admin" WorkingDirectory="INSTALLDIR"/>
           <RemoveFolder Id="RemoveMenu" On="uninstall"/>
           <RegistryValue Root="HKLM" Key="SOFTWARE\DataForge\Classroom" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
         </Component>
       </Directory></Directory>
     </Directory>
-    <Feature Id="Main" Title="DataForge Classroom" Level="1"><ComponentRef Id="StationService"/><ComponentRef Id="StationConfig"/><ComponentRef Id="StudentLogin"/><ComponentRef Id="Shortcuts"/></Feature>
+    <CustomAction Id="RestoreClassroomPolicy" FileKey="StationSetupExe" ExeCommand="policy-restore-for-install" Execute="deferred" Impersonate="no" Return="check"/>
+    <CustomAction Id="ConfigureDeviceServiceSid" FileKey="StationSetupExe" ExeCommand="policy-configure-device-service" Execute="deferred" Impersonate="no" Return="check"/>
+    <CustomAction Id="RestrictExistingDeviceIdentity" FileKey="StationSetupExe" ExeCommand="policy-restrict-existing-identity" Execute="commit" Impersonate="no" Return="ignore"/>
+    <InstallExecuteSequence>
+      <Custom Action="RestoreClassroomPolicy" After="StopServices">Installed AND (REMOVE~="ALL" OR REINSTALL)</Custom>
+      <Custom Action="ConfigureDeviceServiceSid" After="InstallServices">NOT Installed OR REINSTALL</Custom>
+      <Custom Action="RestrictExistingDeviceIdentity" After="StartServices">NOT Installed OR REINSTALL</Custom>
+    </InstallExecuteSequence>
+    <Feature Id="Main" Title="DataForge Classroom" Level="1"><ComponentRef Id="StationService"/><ComponentRef Id="StationConfig"/><ComponentRef Id="AppLockerScript"/><ComponentRef Id="StationSetup"/><ComponentRef Id="StudentLogin"/><ComponentRef Id="Shortcuts"/></Feature>
   </Product>
 </Wix>

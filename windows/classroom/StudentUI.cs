@@ -15,7 +15,7 @@ namespace DataForge.Classroom {
         private readonly Label result = new Label {AutoSize=true, MaximumSize=new Size(440,0)};
         private readonly Button pair = new Button {Text="绑定设备", AutoSize=true};
         internal PairForm() {
-            Text="DataForge · 设备配对"; AutoScaleMode=AutoScaleMode.Dpi; ClientSize=new Size(490,265);
+            Text="DataForge · 设备配对"; AutoScaleMode=AutoScaleMode.Dpi; ClientSize=new Size(490,300);
             StartPosition=FormStartPosition.CenterScreen;
             var layout = new FlowLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(18),
                 FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};
@@ -23,6 +23,9 @@ namespace DataForge.Classroom {
             layout.Controls.Add(new Label {Text="DataForge 网站地址",AutoSize=true}); layout.Controls.Add(site);
             layout.Controls.Add(new Label {Text="管理员为本座位生成的配对码",AutoSize=true}); layout.Controls.Add(code);
             layout.Controls.Add(pair); layout.Controls.Add(result); Controls.Add(layout);
+            var policy = new Button {Text="本机策略管理与恢复",AutoSize=true};
+            policy.Click += delegate { using (var form = new PolicyAdminForm()) form.ShowDialog(this); };
+            layout.Controls.Add(policy);
             AcceptButton=pair;
             pair.Click += async delegate {
                 string origin=site.Text.Trim(), pairing=code.Text.Trim();
