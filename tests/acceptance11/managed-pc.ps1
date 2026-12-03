@@ -111,25 +111,38 @@ function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
         throw
     }
 }
-function Start-Student([string]$program) {
+function Start-Student([string]$program, [switch]$Capture) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
-    $launch = @{
-        FilePath = $ps; Credential = $credential; LoadUserProfile = $true; WorkingDirectory = $env:SystemRoot
-        ArgumentList = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
-        WindowStyle = 'Hidden'; PassThru = $true
-    }
-    Start-Process @launch
+    $launch = [Diagnostics.ProcessStartInfo]::new($ps, "-NoProfile -NonInteractive -EncodedCommand $encoded")
+    $launch.UseShellExecute = $false
+    $launch.CreateNoWindow = $true
+    $launch.WorkingDirectory = $env:SystemRoot
+    $launch.UserName = $student
+    $launch.Domain = $env:COMPUTERNAME
+    $launch.Password = $credential.Password
+    $launch.LoadUserProfile = $true
+    $launch.RedirectStandardOutput = $Capture.IsPresent
+    $launch.RedirectStandardError = $Capture.IsPresent
+    [Diagnostics.Process]::Start($launch)
 }
 function Invoke-Student([string]$program) {
-    $child = Start-Student $program
-    $null = $child.Handle
-    if (-not $child.WaitForExit(75000)) {
-        Stop-Process -Id $child.Id -ErrorAction SilentlyContinue
-        throw 'The real standard-user probe timed out.'
+    $child = Start-Student $program -Capture
+    try {
+        $stdout = $child.StandardOutput.ReadToEndAsync()
+        $stderr = $child.StandardError.ReadToEndAsync()
+        if (-not $child.WaitForExit(75000)) {
+            try { $child.Kill() } catch { Write-Warning "Probe cleanup: $_" }
+            throw 'The real standard-user probe timed out.'
+        }
+        if ($child.ExitCode -ne 0) {
+            throw ("The standard-user probe failed ({0}). {1} {2}" -f $child.ExitCode,$stdout.Result,$stderr.Result)
+        }
+    } finally {
+        $child.Dispose()
     }
-    Assert ($child.ExitCode -eq 0) "The standard-user probe failed ($($child.ExitCode))."
 }
 function Invoke-Apps([int]$alphaResult, [int]$betaResult, [switch]$Admin) {
+    Write-Host "Native process probe (administrator=$($Admin.IsPresent), expected $alphaResult/$betaResult)."
     $probeLog = Join-Path $studentOutput ('apps-' + [Guid]::NewGuid().ToString('N') + '.json')
     $code = @'
 $ErrorActionPreference = 'Stop'
@@ -160,6 +173,7 @@ function Run-App([string]$path) {
         "Native app results for SID $($actual.sid) were $($actual.alpha), $($actual.beta). Expected $alphaResult, $betaResult.")
 }
 function Invoke-Browser([string]$browser, [string]$hostname, [bool]$blocked) {
+    Write-Host "$browser browser probe for $hostname (blocked=$blocked)."
     $exe = $browsers[$browser]
     $stem = Join-Path $studentOutput ([Guid]::NewGuid().ToString('N'))
     $nonce = [Guid]::NewGuid().ToString('N')
@@ -380,6 +394,10 @@ try {
     Test-Browsers $false
     $complete = $true
     Write-Host 'Windows installation, policy and both browser acceptance checks passed.'
+} catch {
+    Write-Host "Acceptance failure: $_"
+    Write-Host $_.ScriptStackTrace
+    throw
 } finally {
     if ($attemptedInstall -and -not $complete) {
         if (Test-Path -LiteralPath (Join-Path $install 'StationSetup.exe')) {
@@ -390,9 +408,21 @@ try {
             try { Invoke-Installer '/x' '{7110AD47-2954-40AA-BDE9-B46725FC7A2D}' 'cleanup-10' } catch { Write-Warning $_ }
         }
     }
-    Stop-Fixture
-    if ($holder -and -not $holder.HasExited) { Stop-Process -Id $holder.Id -ErrorAction SilentlyContinue }
-    if ($createdStudent) { Remove-LocalUser -Name $student -ErrorAction SilentlyContinue }
-    foreach ($entry in $registry) { Remove-Item -LiteralPath $entry -ErrorAction SilentlyContinue }
-    if ($certificate) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue }
+    try { Stop-Fixture } catch { Write-Warning "Site cleanup: $_" }
+    if ($holder) {
+        try {
+            if (-not $holder.HasExited) { $holder.Kill(); $null = $holder.WaitForExit(5000) }
+        } catch { Write-Warning "Student profile process cleanup: $_" }
+        finally { $holder.Dispose() }
+    }
+    if ($createdStudent) {
+        try { Remove-LocalUser -Name $student } catch { Write-Warning "Student account cleanup: $_" }
+    }
+    foreach ($entry in $registry) {
+        try { Remove-Item -LiteralPath $entry } catch { Write-Warning "Synthetic app inventory cleanup: $_" }
+    }
+    if ($certificate) {
+        try { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($certificate.Thumbprint)" }
+        catch { Write-Warning "Synthetic certificate cleanup: $_" }
+    }
 }
