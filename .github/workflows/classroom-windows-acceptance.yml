@@ -1,0 +1,19 @@
+name: Classroom Windows acceptance
+on:
+  push:
+    branches: [codex/classroom-11-acceptance]
+    paths: ['tests/acceptance11/**', 'windows/classroom/**', 'src/main/resources/classroom-client/**', '.github/workflows/classroom-windows-acceptance.yml']
+permissions:
+  contents: read
+jobs:
+  student-windows:
+    runs-on: windows-2022
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check real MSI upgrade, per-user Windows rules and both browsers
+        shell: powershell
+        run: ./tests/acceptance11/managed-pc.ps1
