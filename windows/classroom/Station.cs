@@ -11,8 +11,8 @@ using System.Windows.Forms;
 using System.ServiceProcess;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
 [assembly: System.Reflection.AssemblyProduct("DataForge Classroom")]
 
 namespace DataForge.Classroom {
@@ -36,7 +36,7 @@ namespace DataForge.Classroom {
     public sealed class LocalView { public string status { get; set; } public Offer offer { get; set; } }
 
     internal static class Station {
-        internal const string Version = "1.1.0";
+        internal const string Version = "1.1.1";
         internal const string Pipe = "DataForge.Classroom.Student.v1";
         internal const string Root = @"SOFTWARE\DataForge\Classroom";
         internal static string Json(object value) { return new JavaScriptSerializer().Serialize(value); }
@@ -149,7 +149,6 @@ namespace DataForge.Classroom {
             }
         }
         [STAThread] static int Main(string[] args) {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
             string operation = args.Length == 1 ? args[0] : "tray";
             if (operation == "service") {
                 ServiceBase.Run(new ClassroomWindowsService());

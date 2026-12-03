@@ -8,6 +8,15 @@ permissions:
   contents: read
 
 jobs:
+  classroom-windows-transport:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify TLS defaults for the standalone .NET Framework client
+        shell: pwsh
+        run: ./tests/windows/transport.ps1
+
   deployment-scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 5

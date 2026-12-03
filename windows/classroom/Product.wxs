@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="112C1F83-9387-4BD0-B972-5A28D45F3976" Name="DataForge Classroom" Language="2052" Codepage="936" Version="1.1.0" Manufacturer="DataForge" UpgradeCode="6D210ECF-7619-4B70-989A-526F0396092D">
+  <Product Id="A8276164-644B-4C6A-9E6C-BBCFDD9A018F" Name="DataForge Classroom" Language="2052" Codepage="936" Version="1.1.1" Manufacturer="DataForge" UpgradeCode="6D210ECF-7619-4B70-989A-526F0396092D">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" SummaryCodepage="936" Description="DataForge Classroom for Windows"/>
     <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="Uninstall the newer version before installing this version."/>
     <MediaTemplate EmbedCab="yes"/>
