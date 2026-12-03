@@ -115,6 +115,32 @@ function Update-ComputerPolicy {
     return $LASTEXITCODE -eq 0
 }
 
+function Get-PolicyRuleIds([System.Xml.XmlElement]$policy, [string]$kind) {
+    if ($null -eq $policy) { return }
+    foreach ($rule in $policy.SelectNodes("RuleCollection[@Type='$kind']/*[@Id]")) {
+        ([Guid]$rule.GetAttribute('Id')).ToString('D')
+    }
+}
+
+function Test-PublishedRules([System.Xml.XmlElement]$expected, [System.Xml.XmlElement]$displaced) {
+    foreach ($kind in @('Exe', 'Appx')) {
+        $wanted = @(Get-PolicyRuleIds $expected $kind)
+        $removed = @(Get-PolicyRuleIds $displaced $kind | Where-Object { $_ -notin $wanted })
+        if ($wanted.Count -eq 0 -and $removed.Count -eq 0) { continue }
+        $path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2\' + $kind
+        $published = @()
+        if (Test-Path -LiteralPath $path) {
+            $published = @(Get-ChildItem -LiteralPath $path | ForEach-Object {
+                $id = [Guid]::Empty
+                if ([Guid]::TryParse($_.PSChildName, [ref]$id)) { $id.ToString('D') }
+            })
+        }
+        if (@($wanted | Where-Object { $_ -notin $published }).Count -gt 0 -or
+            @($removed | Where-Object { $_ -in $published }).Count -gt 0) { return $false }
+    }
+    return $true
+}
+
 $inputXml = Read-XmlText ([IO.File]::ReadAllText($Request))
 $moduleFile = Join-Path $PSHOME 'Modules\AppLocker\AppLocker.psd1'
 $supported = (Test-Path -LiteralPath $moduleFile -PathType Leaf) -and (Test-CompatibleVersion)
@@ -188,7 +214,9 @@ switch ($Operation) {
     }
     'Refresh' {
         $result = Read-XmlText '<Result runtime="waiting"/>'
-        $expected = Policy-Token ($inputXml.SelectSingleNode('/Refresh/Expected/AppLockerPolicy'))
+        $policy = $inputXml.SelectSingleNode('/Refresh/Expected/AppLockerPolicy')
+        $displaced = $inputXml.SelectSingleNode('/Refresh/Displaced/AppLockerPolicy')
+        $expected = Policy-Token $policy
         $activation = $inputXml.DocumentElement.GetAttribute('activation') -eq 'true'
         $local = Read-XmlText (Get-AppLockerPolicy -Local -Xml)
         if ((Policy-Token $local.DocumentElement) -ceq $expected -and
@@ -198,7 +226,8 @@ switch ($Operation) {
                 $deadline = [DateTime]::Now.AddSeconds(7)
                 do {
                     $runtime = Get-RuntimePolicyEvent $started
-                    if ($runtime -ne 'waiting') { break }
+                    if ($runtime -eq 'rejected' -or ($runtime -eq 'loaded' -and (Test-PublishedRules $policy $displaced))) { break }
+                    $runtime = 'waiting'
                     Start-Sleep -Milliseconds 400
                 } while ([DateTime]::Now -lt $deadline)
                 $effective = Read-XmlText (Get-AppLockerPolicy -Effective -Xml)

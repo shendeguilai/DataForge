@@ -55,10 +55,10 @@ namespace DataForge.Classroom {
                 new XElement("Expected", expected), new XElement("Next", next))), "ok");
         }
 
-        public AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since) {
+        public AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since, XElement displaced) {
             var response = Invoke("Refresh", new XElement("Refresh", new XAttribute("activation", activation ? "true" : "false"),
                 new XAttribute("since", XmlConvert.ToString(since, XmlDateTimeSerializationMode.Utc)),
-                new XElement("Expected", expected)));
+                new XElement("Expected", expected), displaced == null ? null : new XElement("Displaced", displaced)));
             switch ((string)response.Attribute("runtime")) {
                 case "loaded": return AppLockerRuntime.Loaded;
                 case "rejected": return AppLockerRuntime.Rejected;
