@@ -19,7 +19,8 @@ internal static class PolicyEngineTests {
 
     private static int Main() {
         var cases = new Action[] { Inputs, BrowserModesAndRecovery, BrowserConflict, BrowserRollback, BrowserUncertainWrite,
-            AppLockerScope, AppLockerMixedInventory, AppLockerOrganization, AppLockerRollback, AppLockerRecovery };
+            AppLockerScope, AppLockerMixedInventory, AppLockerOrganization, AppLockerRollback, AppLockerRecovery,
+            AppLockerWaitsForRuntime, AppLockerRuntimeRejects };
         foreach (Action test in cases) {
             test();
             Console.WriteLine("PASS " + test.Method.Name);
@@ -133,6 +134,8 @@ internal static class PolicyEngineTests {
             var store = new MemoryApps();
             var engine = new AppLockerTrack(store, new Programs(), state);
             var detected = new HashSet<string> { Present, Unconfirmed };
+            Equal("UNMANAGED", engine.Apply(Student, "BLOCK", new[] { Absent }, Inventory(), detected).Status);
+            Check(store.Writes == 0);
             Equal("APPLIED", engine.Apply(Student, "BLOCK", new[] { Present, Absent }, Inventory(), detected).Status);
             Equal(InstalledExe, store.Denied.Single());
             Equal("PARTIAL", engine.Apply(Student, "BLOCK", new[] { Present, Unconfirmed }, Inventory(), detected).Status);
@@ -182,6 +185,34 @@ internal static class PolicyEngineTests {
             store.FailRollback = false;
             Equal("APPLIED", engine.Apply(Student, "OFF", new string[0], null).Status);
             Check(AppLockerTrack.PolicyEqual(store.Local, AppLockerTrack.Empty()) && state.Read("app-locker.xml") == null);
+        });
+    }
+
+    private static void AppLockerWaitsForRuntime() {
+        InState(state => {
+            var store = new MemoryApps { Runtime = AppLockerRuntime.Waiting };
+            var engine = new AppLockerTrack(store, new Programs(), state);
+            Equal("CONFIGURED", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Check(store.Writes == 1 && state.Read("app-locker.xml").Element("Next") != null);
+            store.Runtime = AppLockerRuntime.Loaded;
+            engine = new AppLockerTrack(store, new Programs(), state);
+            Equal("APPLIED", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Check(store.Writes == 1 && state.Read("app-locker.xml").Element("Next") == null);
+            store.Runtime = AppLockerRuntime.Waiting;
+            Equal("PENDING", engine.Apply(Student, "OFF", new string[0], null).Status);
+            Check(store.Writes == 2 && state.Read("app-locker.xml") != null);
+            store.Runtime = AppLockerRuntime.Loaded;
+            Equal("APPLIED", engine.Apply(Student, "OFF", new string[0], null).Status);
+            Check(store.Writes == 2 && state.Read("app-locker.xml") == null);
+        });
+    }
+
+    private static void AppLockerRuntimeRejects() {
+        InState(state => {
+            var store = new MemoryApps { Runtime = AppLockerRuntime.Rejected };
+            var engine = new AppLockerTrack(store, new Programs(), state);
+            Equal("FAILED", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Check(store.Writes == 2 && state.Read("app-locker.xml") == null);
         });
     }
 
@@ -249,6 +280,7 @@ internal static class PolicyEngineTests {
         internal int Writes;
         internal int FailVerifyAfter = -1;
         internal bool FailRollback;
+        internal AppLockerRuntime Runtime = AppLockerRuntime.Loaded;
         internal string[] Allowed;
         internal string[] Denied;
         private int verifies;
@@ -271,6 +303,11 @@ internal static class PolicyEngineTests {
             Local = new XElement(next);
             Writes++;
             return true;
+        }
+
+        public AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since) {
+            if (!AppLockerTrack.PolicyEqual(expected, Local)) return AppLockerRuntime.Waiting;
+            return !activation && Runtime == AppLockerRuntime.Rejected ? AppLockerRuntime.Loaded : Runtime;
         }
     }
 

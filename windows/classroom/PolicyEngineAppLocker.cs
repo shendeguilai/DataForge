@@ -8,6 +8,8 @@ using System.Text;
 using System.Xml.Linq;
 
 namespace DataForge.Classroom {
+    internal enum AppLockerRuntime { Waiting, Loaded, Rejected }
+
     internal sealed class AppLockerSnapshot {
         internal XElement Local;
         internal XElement Effective;
@@ -22,6 +24,7 @@ namespace DataForge.Classroom {
         XElement[] Hashes(string[] paths);
         bool Verify(XElement policy, string sid, string[] allowed, string[] denied, string maintenanceProbe);
         bool Replace(XElement expected, XElement next, bool activation);
+        AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since);
     }
 
     internal interface IPolicyPrograms {
@@ -76,22 +79,26 @@ namespace DataForge.Classroom {
                 if (paths.Count == 0 && protectedCount > 0)
                     return Result("CONFLICT", "清单仅命中系统、安全、浏览器或维护组件，已保留此前规则。");
                 if (mode == "BLOCK" && paths.Count == 0 && saved == null)
-                    return Result("APPLIED", "本机未安装禁用清单中的软件，无需添加规则。");
+                    return Result("UNMANAGED", "本机盘点没有发现清单中的软件，无需添加禁用规则。");
             }
             AppLockerSnapshot live = store.Read();
             if (!live.Supported || live.Local == null || live.Effective == null)
                 return Result("UNSUPPORTED", live.UnavailableDetail ?? "当前 Windows 不提供可用的 AppLocker 本地策略接口。");
             XElement localOwned = Slice(live.Local, true);
-            if (pending != null && PolicyEqual(localOwned, pending)) old = pending;
+            bool resuming = pending != null && PolicyEqual(localOwned, pending);
+            XElement previous = old;
+            DateTime since = resuming ? RuntimeStart(saved) : DateTime.UtcNow;
+            if (resuming) old = pending;
             if (!PolicyEqual(localOwned, old))
                 return Result("CONFLICT", "本地 EXE 或打包应用规则已被外部更改，已保留现有规则。");
 
-            if (!active || (mode == "BLOCK" && paths.Count == 0)) return Restore(sid, live, old);
+            if (!active || (mode == "BLOCK" && paths.Count == 0)) return Restore(sid, live, old, resuming, since);
+            bool effectivePending = resuming && PolicyEqual(live.Effective, previous);
             if (live.ExternalManagement || !PolicyEqual(Slice(live.Local, false), Empty()) ||
-                !PolicyEqual(live.Effective, old)) {
+                (!effectivePending && !PolicyEqual(live.Effective, old))) {
                 if (!PolicyEqual(old, Empty()) && (live.ExternalManagement || !PolicyEqual(Slice(live.Effective, false), Empty()) ||
                     ForeignRules(live.Effective, old))) {
-                    TrackResult restore = Restore(sid, live, old);
+                    TrackResult restore = Restore(sid, live, old, resuming, since);
                     if (restore.Status != "APPLIED" && restore.Status != "UNMANAGED") return restore;
                 }
                 return Result("CONFLICT", "检测到组织管理或现有 AppLocker 规则，已保留组织规则。");
@@ -109,37 +116,61 @@ namespace DataForge.Classroom {
             string maintenance = selected.FirstOrDefault() ?? probes.FirstOrDefault();
 
             if (PolicyEqual(old, desired)) {
-                if (!store.Verify(live.Effective, sid, allowed, denied, maintenance))
+                if (!PolicyEqual(live.Effective, desired) && !effectivePending)
+                    return Result("PENDING", "等待 Windows 发布本地软件策略。");
+                if (!store.Verify(desired, sid, allowed, denied, maintenance))
                     return Result("CONFLICT", "有效软件策略未通过系统规则核验，需要本机管理员检查。");
-                Settle(sid, desired);
+                if (!resuming && (string)saved.Attribute("runtimeVerified") == "true") return Applied(absent, unconfirmed, protectedCount);
+                AppLockerRuntime runtime = Refresh(live.Local, true, since);
+                if (runtime == AppLockerRuntime.Waiting) return WaitingForRuntime();
+                if (runtime == AppLockerRuntime.Rejected) {
+                    if (resuming) return RecoverFailure(sid, previous, desired, previous, true);
+                    return Result("FAILED", "Windows 拒绝加载原有软件策略，请由本机管理员恢复。");
+                }
+                Settle(sid, desired, true);
                 return Applied(absent, unconfirmed, protectedCount);
+            }
+            if (effectivePending && !PolicyEqual(live.Effective, old)) {
+                if (Refresh(live.Local, true, since) != AppLockerRuntime.Loaded) return WaitingForRuntime();
+                return Result("PENDING", "Windows 已刷新此前的本地软件策略，等待应用更新后的清单。");
             }
             if (!store.Verify(desired, sid, allowed, denied, maintenance))
                 return Result("FAILED", "新软件规则未通过 Windows 预检，未写入。");
-            Save(sid, old, desired);
+            since = DateTime.UtcNow;
+            Save(sid, old, desired, false, since);
             if (!TryReplace(live.Local, desired, true)) {
                 return RecoverFailure(sid, old, desired, live.Local, false);
             }
+            AppLockerRuntime appliedRuntime = Refresh(desired, true, since);
+            if (appliedRuntime == AppLockerRuntime.Waiting) return WaitingForRuntime();
             try {
                 AppLockerSnapshot applied = store.Read();
-                if (applied.IdentityRunning && !applied.ExternalManagement && PolicyEqual(applied.Local, desired) &&
+                if (appliedRuntime == AppLockerRuntime.Loaded && applied.IdentityRunning && !applied.ExternalManagement && PolicyEqual(applied.Local, desired) &&
                     PolicyEqual(applied.Effective, desired) && store.Verify(applied.Effective, sid, allowed, denied, maintenance)) {
-                    Settle(sid, desired);
+                    Settle(sid, desired, true);
                     return Applied(absent, unconfirmed, protectedCount);
                 }
             } catch (Exception) { }
             return RecoverFailure(sid, old, desired, live.Local, true);
         }
 
-        private TrackResult Restore(string sid, AppLockerSnapshot live, XElement owned) {
+        private TrackResult Restore(string sid, AppLockerSnapshot live, XElement owned, bool resuming, DateTime since) {
             if (PolicyEqual(owned, Empty())) {
+                if (resuming) {
+                    if (Refresh(live.Local, false, since) != AppLockerRuntime.Loaded)
+                        return Result("PENDING", "等待 Windows 确认已撤销的软件规则。");
+                    live = store.Read();
+                }
                 if (HasOwnedRule(live.Effective)) return Result("PENDING", "等待 Windows 刷新已撤销的本地软件规则。");
                 state.Remove(StateFile);
                 return Result("APPLIED", "已核实本产品的软件规则已清除。");
             }
             XElement preserved = RemoveOwnedCollections(live.Local);
-            Save(sid, owned, Empty());
+            since = DateTime.UtcNow;
+            Save(sid, owned, Empty(), false, since);
             if (!TryReplace(live.Local, preserved, false)) return RecoverFailure(sid, owned, Empty(), live.Local, false);
+            if (Refresh(preserved, false, since) != AppLockerRuntime.Loaded)
+                return Result("PENDING", "本地软件规则已移除，等待 Windows 确认撤销结果。");
             try {
                 var after = store.Read();
                 if (!PolicyEqual(after.Local, preserved)) return Result("PARTIAL", "移除后本地策略发生变化，保留恢复记录。");
@@ -153,13 +184,17 @@ namespace DataForge.Classroom {
             try {
                 var current = store.Read();
                 if (PolicyEqual(current.Local, previousLocal)) {
-                    Settle(sid, previous);
+                    Settle(sid, previous, false);
                     return Result(wrote ? "FAILED" : "CONFLICT", "更新未生效，已保留原有本地策略。");
                 }
-                if (PolicyEqual(current.Local, desired) && TryReplace(current.Local, previousLocal, false) &&
-                    PolicyEqual(store.Read().Local, previousLocal)) {
-                    Settle(sid, previous);
-                    return Result("FAILED", "更新未通过核验，已恢复此前的本地策略。");
+                if (PolicyEqual(current.Local, desired)) {
+                    DateTime since = DateTime.UtcNow;
+                    Save(sid, Slice(current.Local, true), previous, false, since);
+                    if (TryReplace(current.Local, previousLocal, false) && Refresh(previousLocal, false, since) == AppLockerRuntime.Loaded &&
+                        PolicyEqual(store.Read().Local, previousLocal)) {
+                        Settle(sid, previous, true);
+                        return Result("FAILED", "更新未通过核验，已恢复此前的本地策略。");
+                    }
                 }
             } catch (Exception) { }
             return Result("PARTIAL", "无法确认本轮软件策略已完全恢复，保留本机恢复记录。");
@@ -170,13 +205,29 @@ namespace DataForge.Classroom {
             catch (Exception) { return false; }
         }
 
-        private void Settle(string sid, XElement policy) {
-            if (PolicyEqual(policy, Empty())) state.Remove(StateFile);
-            else Save(sid, policy, null);
+        private AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since) {
+            try { return store.Refresh(expected, activation, since); }
+            catch (Exception) { return AppLockerRuntime.Waiting; }
         }
 
-        private void Save(string sid, XElement current, XElement next) {
+        private static TrackResult WaitingForRuntime() {
+            return Result("CONFIGURED", "本地软件规则已写入，等待 Windows 确认实际加载。");
+        }
+
+        private static DateTime RuntimeStart(XElement saved) {
+            long ticks;
+            return Int64.TryParse((string)saved.Attribute("runtimeSince"), NumberStyles.None, CultureInfo.InvariantCulture, out ticks) &&
+                ticks > 0 && ticks <= DateTime.UtcNow.Ticks ? new DateTime(ticks, DateTimeKind.Utc) : DateTime.UtcNow;
+        }
+
+        private void Settle(string sid, XElement policy, bool verified) {
+            if (PolicyEqual(policy, Empty())) state.Remove(StateFile);
+            else Save(sid, policy, null, verified, DateTime.UtcNow);
+        }
+
+        private void Save(string sid, XElement current, XElement next, bool verified, DateTime since) {
             state.Write(StateFile, new XElement("AppLockerOwnership", new XAttribute("version", "1"), new XAttribute("sid", sid),
+                new XAttribute("runtimeVerified", verified ? "true" : "false"), new XAttribute("runtimeSince", since.Ticks),
                 new XElement("Current", current), next == null ? null : new XElement("Next", next)));
         }
 
@@ -191,7 +242,7 @@ namespace DataForge.Classroom {
         private static TrackResult Result(string status, string detail) { return new TrackResult(status, detail); }
         private static TrackResult Applied(int absent, int unconfirmed, int protectedCount) {
             bool partial = unconfirmed > 0 || protectedCount > 0;
-            string detail = "已读回有效 AppLocker 策略并核验学生和维护身份的规则匹配。";
+            string detail = "Windows 已确认加载 AppLocker 策略，已核验学生和维护身份的规则匹配。";
             if (absent > 0) detail += absent.ToString(CultureInfo.InvariantCulture) + " 项软件未在本机盘点到。";
             if (unconfirmed > 0) detail += unconfirmed.ToString(CultureInfo.InvariantCulture) + " 项本机软件待管理员确认。";
             if (protectedCount > 0) detail += protectedCount.ToString(CultureInfo.InvariantCulture) + " 项系统、安全或维护组件已跳过。";

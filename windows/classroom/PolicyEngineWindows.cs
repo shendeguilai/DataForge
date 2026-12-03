@@ -9,6 +9,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -16,7 +17,8 @@ using Microsoft.Win32.SafeHandles;
 namespace DataForge.Classroom {
     internal sealed class WindowsAppLocker : IAppLockerPolicy {
         private readonly PolicyFiles files;
-        private readonly string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ClassroomAppLocker.ps1");
+        internal static readonly string Installation = Path.GetDirectoryName(typeof(WindowsAppLocker).Assembly.Location);
+        private readonly string script = Path.Combine(Installation, "ClassroomAppLocker.ps1");
         internal WindowsAppLocker(PolicyFiles files) { this.files = files; }
 
         public AppLockerSnapshot Read() {
@@ -51,6 +53,17 @@ namespace DataForge.Classroom {
         public bool Replace(XElement expected, XElement next, bool activation) {
             return Flag(Invoke("Replace", new XElement("Replacement", new XAttribute("activation", activation ? "true" : "false"),
                 new XElement("Expected", expected), new XElement("Next", next))), "ok");
+        }
+
+        public AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since) {
+            var response = Invoke("Refresh", new XElement("Refresh", new XAttribute("activation", activation ? "true" : "false"),
+                new XAttribute("since", XmlConvert.ToString(since, XmlDateTimeSerializationMode.Utc)),
+                new XElement("Expected", expected)));
+            switch ((string)response.Attribute("runtime")) {
+                case "loaded": return AppLockerRuntime.Loaded;
+                case "rejected": return AppLockerRuntime.Rejected;
+                default: return AppLockerRuntime.Waiting;
+            }
         }
 
         private XElement Invoke(string operation, XElement request) {
@@ -109,7 +122,7 @@ namespace DataForge.Classroom {
         private readonly string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
         private readonly string[] programFiles = new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }.Where(path => !String.IsNullOrEmpty(path)).Distinct().ToArray();
-        private readonly string station = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Station.exe");
+        private readonly string station = Path.Combine(WindowsAppLocker.Installation, "Station.exe");
         private string[] securityRoots;
         private HashSet<string> securityImages;
         private HashSet<string> serviceImages;
@@ -149,7 +162,7 @@ namespace DataForge.Classroom {
         }
 
         public bool Protected(string path) {
-            return Under(path, windows) || Under(path, AppDomain.CurrentDomain.BaseDirectory) || BrowserFolders().Any(folder => Under(path, folder)) ||
+            return Under(path, windows) || Under(path, WindowsAppLocker.Installation) || BrowserFolders().Any(folder => Under(path, folder)) ||
                 SecurityFolders().Any(folder => Under(path, folder)) || Services().Contains(path) ||
                 // These suite binaries may have been registered using a URI in Security Center.
                 new[] { "MsMpEng.exe", "MsSense.exe", "SenseIR.exe", "SecurityHealthService.exe", "SecurityHealthSystray.exe", "MpCmdRun.exe" }

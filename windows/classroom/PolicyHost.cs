@@ -332,7 +332,9 @@ namespace DataForge.Classroom {
             WriteReport(binding, desired == null ? null : desired.revision, result);
             observedRequest = stamp;
             bool retry = new[] {result.AppsStatus,result.WebStatus}.Any(status => status == "PENDING" || status == "FAILED" || status == "PARTIAL");
-            nextApply = DateTime.UtcNow.AddSeconds(retry ? 30 : 300);
+            bool waitForSoftware = desired != null && desired.policy.apps.mode != "OFF" &&
+                (result.AppsStatus == "CONFIGURED" || result.AppsStatus == "PENDING");
+            nextApply = DateTime.UtcNow.AddSeconds(waitForSoftware ? 10 : retry ? 30 : 300);
         }
 
         private static void StartAppIdentity() {
@@ -372,11 +374,14 @@ namespace DataForge.Classroom {
 
         private static void WriteReport(string binding, string revision, PolicyResult result) {
             string safe = SafeDetail(result);
+            // Engine details use fixed messages and summary counts, without local paths or account information.
+            string detail = String.IsNullOrEmpty(result.Detail) ? safe : result.Detail;
             PolicyStore.Write("LocalStatus", new LocalPolicyStatus {
-                apps=Status(result.AppsStatus), web=Status(result.WebStatus), detail=result.Detail ?? safe});
+                apps=Status(result.AppsStatus), web=Status(result.WebStatus), detail=detail});
             if (binding != null && revision != null) {
                 PolicyStore.Write("Report", new HostReport { binding=binding,report=new DeviceReport {
-                    revision=revision,appsStatus=Status(result.AppsStatus),webStatus=Status(result.WebStatus),detail=safe
+                    revision=revision,appsStatus=Status(result.AppsStatus),webStatus=Status(result.WebStatus),
+                    detail=detail.Length <= 1000 ? detail : safe
                 }});
             } else PolicyStore.Write("Report", null);
         }

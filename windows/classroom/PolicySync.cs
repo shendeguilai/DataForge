@@ -153,7 +153,7 @@ namespace DataForge.Classroom {
         private readonly AutoResetEvent wake = new AutoResetEvent(false);
         private volatile bool stopping;
         private volatile string heartbeatRevoked;
-        private string binding, inventoryHash, scan, force;
+        private string binding, inventoryHash, reportHash, scan, force;
         private DateTime lastInventory, nextPoll;
         private Thread worker;
 
@@ -189,7 +189,7 @@ namespace DataForge.Classroom {
                 binding = current;
                 lastInventory = DateTime.MinValue;
                 nextPoll = DateTime.MinValue;
-                inventoryHash = scan = force = null;
+                inventoryHash = reportHash = scan = force = null;
             }
             if (binding == null) return;
             if (heartbeatRevoked == binding) {
@@ -197,10 +197,13 @@ namespace DataForge.Classroom {
                 nextPoll = DateTime.MinValue;
                 heartbeatRevoked = null;
             }
-            if (DateTime.UtcNow < nextPoll) return;
+            var hostReport = PolicyStore.Read<HostReport>("Report");
+            var report = hostReport != null && hostReport.binding == binding ? hostReport.report : null;
+            string change = report == null ? null : Inventory.Hash(Station.Json(report));
+            if (DateTime.UtcNow < nextPoll && change == reportHash) return;
+            reportHash = change;
 
             var snapshot = PolicyStore.Read<HostInventory>("Inventory");
-            var report = PolicyStore.Read<HostReport>("Report");
             var input = new Dictionary<string,object> { { "version", Station.Version } };
             string hash = null;
             if (snapshot != null && snapshot.binding == binding && snapshot.items != null) {
@@ -209,7 +212,7 @@ namespace DataForge.Classroom {
                         DateTime.UtcNow-lastInventory >= TimeSpan.FromHours(6) || (scan != null && scan == snapshot.scan))
                     input.Add("inventory", snapshot.items);
             }
-            if (report != null && report.binding == binding && report.report != null) input.Add("report", report.report);
+            if (report != null) input.Add("report", report);
             try {
                 var reply = Station.Post<PolicyReply>(identity.site, "/api/classroom/device/policy-sync", input, identity.key);
                 if (!PolicyValidation.ValidReply(reply)) {

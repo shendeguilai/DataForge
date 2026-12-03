@@ -3,8 +3,9 @@
   const labels = {OFF:'不限制', ALLOW:'白名单', BLOCK:'黑名单', INHERIT:'继承教室'};
   const connections = {UNPAIRED:'未配对', OFFLINE:'离线', AWAITING_CLIENT:'等待策略客户端',
     POLICY_OFFLINE:'策略连接离线', ONLINE:'在线'};
-  const receipts = {APPLIED:'已应用', CONFIGURED:'已写入，待浏览器验证', PENDING:'待确认',
-    UNMANAGED:'未启用管控', UNSUPPORTED:'客户端不支持', CONFLICT:'存在冲突', FAILED:'应用失败', PARTIAL:'部分应用'};
+  const receipts = {APPLIED:'已应用', PENDING:'待确认', UNMANAGED:'本机未启用管控',
+    UNSUPPORTED:'客户端不支持', CONFLICT:'存在冲突', FAILED:'应用失败', PARTIAL:'部分应用'};
+  const configured = {apps:'已写入，待 Windows 确认', web:'已写入，待浏览器验证'};
   const pageSize = 30;
 
   window.ClassroomPolicyUI = ({api, tag, stamp, roomPath, adminPath}) => {
@@ -136,7 +137,7 @@
     }
     function resultLabel(row, key) {
       const status = row.report?.[key + 'Status'];
-      let receipt = status ? receipts[status] : '待确认';
+      let receipt = status === 'CONFIGURED' ? configured[key] : (receipts[status] || '待确认');
       if (!paired(row)) receipt = '等待配对';
       else if (row.connection !== 'ONLINE' && status) receipt = '上次回执 · ' + receipt;
       return labels[row.effective[key].mode] + ' · ' + receipt;
