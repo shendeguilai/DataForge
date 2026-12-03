@@ -28,6 +28,7 @@ $createdStudent = $false
 $attemptedInstall = $false
 $complete = $false
 $started = Get-Date
+$script:acceptanceFailures = @()
 
 function Assert($condition, [string]$message) {
     if (-not $condition) { throw $message }
@@ -170,13 +171,21 @@ function Show-AppLockerDiagnostics([string]$phase) {
             $filter = @{LogName="Microsoft-Windows-AppLocker/$channel";Id=$ids;StartTime=$started}
             $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 70 -ErrorAction SilentlyContinue)
             $relevant = @($events | Where-Object {
-                $_.Id -in @(8000,8001) -or $_.Message -match 'DFQA (Alpha|Beta)\.exe'
+                $_.Id -in @(8000,8001) -or $_.Message -match 'DFQA (Alpha|Beta)\.exe' -or
+                    ($_.Id -in @(8003,8004) -and $_.Message -match '(?i)\\(Edge|EdgeWebView|Google\\Chrome)\\|msedge|edgewebview|chrome')
             } | Select-Object -First 25)
             if ($relevant.Count -eq 0) { Write-Host "No relevant AppLocker events in $channel." }
             foreach ($event in $relevant) {
                 $message = $event.Message -replace '\s+', ' '
                 if ($message.Length -gt 500) { $message = $message.Substring(0,500) }
                 Write-Host "$channel $($event.TimeCreated.ToString('o')) event=$($event.Id) $message"
+                if ($event.Id -in @(8003,8004)) {
+                    foreach ($field in ([xml]$event.ToXml()).Event.EventData.Data) {
+                        if ($field.Name -match '^(TargetUser|FilePath|Path|RuleId|RuleName)$') {
+                            Write-Host "  $($field.Name)=$($field.InnerText)"
+                        }
+                    }
+                }
             }
         } catch { Write-Warning "Event diagnostics ($channel): $_" }
     }
@@ -199,7 +208,7 @@ function Start-Student([string]$program, [switch]$ScriptFile) {
     $launch.LoadUserProfile = $true
     [Diagnostics.Process]::Start($launch)
 }
-function Invoke-Student([string]$program) {
+function Start-StudentProbe([string]$program) {
     $diagnostics = Join-Path $studentOutput ('probe-error-' + [Guid]::NewGuid().ToString('N') + '.txt')
     $probeScript = Join-Path $appDir ('probe-' + [Guid]::NewGuid().ToString('N') + '.ps1')
     $wrapper = @'
@@ -213,19 +222,25 @@ __PROGRAM__
 '@
     [IO.File]::WriteAllText($probeScript, $wrapper.Replace('__PROGRAM__', $program).Replace('__DIAGNOSTICS__', $diagnostics),
         [Text.UTF8Encoding]::new($true))
-    $child = Start-Student $probeScript -ScriptFile
+    @{process=(Start-Student $probeScript -ScriptFile); diagnostics=$diagnostics}
+}
+function Wait-StudentProbe($probe) {
+    $child = $probe.process
     try {
         if (-not $child.WaitForExit(75000)) {
             try { $child.Kill() } catch { Write-Warning "Probe cleanup: $_" }
             throw 'The real standard-user probe timed out.'
         }
         if ($child.ExitCode -ne 0) {
-            $details = if (Test-Path -LiteralPath $diagnostics) { Get-Content -LiteralPath $diagnostics -Raw }
+            $details = if (Test-Path -LiteralPath $probe.diagnostics) { Get-Content -LiteralPath $probe.diagnostics -Raw }
             throw ("The standard-user probe failed ({0}). {1}" -f $child.ExitCode,$details)
         }
     } finally {
         $child.Dispose()
     }
+}
+function Invoke-Student([string]$program) {
+    Wait-StudentProbe (Start-StudentProbe $program)
 }
 function Invoke-Apps([int]$alphaResult, [int]$betaResult, [switch]$Admin) {
     Write-Host "Native process probe (administrator=$($Admin.IsPresent), expected $alphaResult/$betaResult)."
@@ -280,27 +295,64 @@ $launch = @{
     ArgumentList = @('--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
         '--disable-background-networking','--disable-component-update','--disable-sync','--no-proxy-server',
         '--host-resolver-rules="MAP learn.qa.test 127.0.0.1, MAP games.qa.test 127.0.0.1"',
-        '--user-data-dir="__STEM__"','--dump-dom','__URL__')
+        '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir="__STEM__"','about:blank')
     WindowStyle = 'Hidden'; PassThru = $true
     RedirectStandardOutput = '__STEM__.html'; RedirectStandardError = '__STEM__.err'
 }
 $browser = Start-Process @launch
-if (-not $browser.WaitForExit(45000)) { Stop-Process -Id $browser.Id; throw 'Browser navigation timed out' }
+$null = $browser.Handle
 [Security.Principal.WindowsIdentity]::GetCurrent().User.Value | Set-Content -LiteralPath '__STEM__.status' -Encoding ASCII
+$deadline = [DateTime]::UtcNow.AddSeconds(55)
+try {
+    while (-not $browser.HasExited -and [DateTime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath '__STEM__.stop')) {
+        Start-Sleep -Milliseconds 250
+    }
+    if ($browser.HasExited) {
+        $browser.ExitCode | Set-Content -LiteralPath '__STEM__.exit' -Encoding ASCII
+    }
+} finally {
+    if (-not $browser.HasExited) { $browser.Kill(); $null = $browser.WaitForExit(5000) }
+    $browser.Dispose()
+}
 '@
-    Invoke-Student ($code.Replace('__EXE__', $exe).Replace('__STEM__', $stem).Replace('__URL__', $url))
-    Assert ((Get-Content -LiteralPath "$stem.status").Trim() -eq $studentSid) 'The browser probe ran under the wrong SID.'
-    $dom = [string](Get-Content -LiteralPath "$stem.html" -Raw)
-    $errors = [string](Get-Content -LiteralPath "$stem.err" -Raw)
-    $seen = $dom + [Environment]::NewLine + $errors
-    $marker = [regex]::Escape("DataForge-QA:$hostname/$nonce")
-    $excerpt = $seen.Substring(0,[Math]::Min($seen.Length,500))
-    if ($blocked) {
-        Assert ($seen -match 'ERR_BLOCKED_BY_ADMINISTRATOR' -and $dom -notmatch $marker) (
-            "$browser did not report ERR_BLOCKED_BY_ADMINISTRATOR for $hostname. Browser output: $excerpt")
-    } else {
-        Assert ($dom -match $marker -and $seen -notmatch 'ERR_BLOCKED_BY_ADMINISTRATOR') (
-            "$browser did not render the loopback fixture for $hostname. Browser output: $excerpt")
+    $probe = Start-StudentProbe ($code.Replace('__EXE__', $exe).Replace('__STEM__', $stem))
+    try {
+        Wait-Until "$browser DevTools startup" 24 {
+            if ($probe.process.HasExited -or (Test-Path -LiteralPath "$stem.exit")) {
+                throw 'The student browser exited before opening DevTools.'
+            }
+            (Test-Path -LiteralPath "$stem\DevToolsActivePort") -and (Test-Path -LiteralPath "$stem.status")
+        }
+        Assert ((Get-Content -LiteralPath "$stem.status").Trim() -eq $studentSid) 'The browser probe ran under the wrong SID.'
+        $request = ConvertTo-Json -Compress -InputObject @{
+            portFile="$stem\DevToolsActivePort"; url=$url; marker="DataForge-QA:$hostname/$nonce"; blocked=$blocked
+        }
+        $launch = @{
+            FilePath=$node; ArgumentList=@('--experimental-websocket', ('"' + $cdpScript + '"'), ('"' + "$stem.json" + '"'))
+            WindowStyle='Hidden'; PassThru=$true
+            RedirectStandardOutput="$stem.cdp.out"; RedirectStandardError="$stem.cdp.err"
+        }
+        [IO.File]::WriteAllText("$stem.json", $request)
+        $driver = Start-Process @launch
+        try {
+            $null = $driver.Handle
+            if (-not $driver.WaitForExit(26000)) { $driver.Kill(); throw 'DevTools driver timed out.' }
+            Get-Content -LiteralPath "$stem.cdp.out" | Write-Host
+            if ($driver.ExitCode -ne 0) { throw (Get-Content -LiteralPath "$stem.cdp.err" -Raw) }
+        } finally { $driver.Dispose() }
+    } catch {
+        foreach ($suffix in @('exit','err')) {
+            if (Test-Path -LiteralPath "$stem.$suffix") {
+                $content = [string](Get-Content -LiteralPath "$stem.$suffix" -Raw)
+                Write-Host "$browser $suffix output: $($content.Substring(0,[Math]::Min($content.Length,1500)))"
+            }
+        }
+        throw
+    } finally {
+        try {
+            New-Item -ItemType File -Path "$stem.stop" -Force | Out-Null
+            Wait-StudentProbe $probe
+        } catch { Write-Warning "Browser child cleanup: $_" }
     }
     Write-Host "$browser checked $hostname successfully (blocked=$blocked)."
 }
@@ -313,6 +365,14 @@ function Test-Browsers([bool]$gamesBlocked) {
         }
     }
     Assert ($failures.Count -eq 0) ('Browser checks failed. ' + ($failures -join ' | '))
+}
+function Test-BrowserPhase([string]$phase, [bool]$gamesBlocked) {
+    try { Test-Browsers $gamesBlocked }
+    catch {
+        $script:acceptanceFailures += "$phase browser checks: $_"
+        Write-Host "Independent browser check failed during $($phase): $_"
+        Show-AppLockerDiagnostics "$phase after browser failures"
+    }
 }
 function Test-Restrictions([string]$phase, [string]$revision, [int]$alphaExitCode, [int]$betaExitCode) {
     $failures = @()
@@ -327,10 +387,110 @@ function Test-Restrictions([string]$phase, [string]$revision, [int]$alphaExitCod
     }
     try { Invoke-Apps 37 41 -Admin }
     catch { $failures += "$_"; Write-Host "Administrator app check failed: $_" }
-    try { Test-Browsers $true }
-    catch { $failures += "$_" }
+    Test-BrowserPhase $phase $true
     Assert ($failures.Count -eq 0) ("$phase failed. " + ($failures -join ' | '))
 }
+
+$cdpSource = @'
+const fs = require("node:fs");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const blockedCode = "ERR_BLOCKED_BY_ADMINISTRATOR";
+const deadline = setTimeout(() => {
+  console.error("DevTools did not obtain a browser navigation result.");
+  process.exit(1);
+}, 22000);
+
+async function browserPage() {
+  const [port] = fs.readFileSync(config.portFile, "utf8").split(/\r?\n/);
+  if (!/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error("The local browser supplied an invalid DevTools port.");
+  }
+  const response = await fetch("http://127.0.0.1:" + port + "/json/list", {
+    signal: AbortSignal.timeout(4000), redirect: "error",
+  });
+  if (!response.ok) throw new Error("DevTools target list returned " + response.status);
+  const targets = await response.json();
+  const target = targets.find(candidate => candidate.type === "page" && candidate.url === "about:blank");
+  if (!target) throw new Error("The freshly launched browser supplied no test tab.");
+  const debuggerUrl = new URL(target.webSocketDebuggerUrl);
+  if (debuggerUrl.protocol !== "ws:" || debuggerUrl.hostname !== "127.0.0.1" || debuggerUrl.port !== port) {
+    throw new Error("The browser supplied a non-loopback DevTools address.");
+  }
+  const ws = new WebSocket(debuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, {once:true});
+    ws.addEventListener("error", () => reject(new Error("Opening the browser debugger failed.")), {once:true});
+  });
+  return ws;
+}
+
+async function verify() {
+  const ws = await browserPage();
+  let sequence = 0;
+  let exactRequest;
+  let navigationError;
+  const pending = new Map();
+  ws.addEventListener("message", event => {
+    const reply = JSON.parse(event.data);
+    if (reply.id) {
+      const call = pending.get(reply.id);
+      pending.delete(reply.id);
+      if (call) {
+        if (reply.error) call.reject(new Error(reply.error.message));
+        else call.resolve(reply.result);
+      }
+    } else if (reply.method === "Network.requestWillBeSent" && reply.params.type === "Document" &&
+               reply.params.request.url === config.url) {
+      exactRequest = reply.params.requestId;
+    } else if (reply.method === "Network.loadingFailed" && reply.params.requestId === exactRequest) {
+      navigationError = reply.params.errorText;
+    }
+  });
+  ws.addEventListener("close", () => {
+    for (const call of pending.values()) call.reject(new Error("The browser debugger disconnected."));
+  });
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    pending.set(id, {resolve, reject});
+    ws.send(JSON.stringify({id, method, params}));
+  });
+  try {
+    await call("Network.enable");
+    const navigation = await call("Page.navigate", {url: config.url});
+    if (navigation.errorText) navigationError = navigation.errorText;
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (navigationError) {
+        if (config.blocked && navigationError.includes(blockedCode)) {
+          console.log("DevTools navigation confirmed " + blockedCode + " for " + config.url);
+          return;
+        }
+        throw new Error("Unexpected browser navigation error: " + navigationError);
+      }
+      try {
+        const evaluation = await call("Runtime.evaluate", {
+          expression: "({url: location.href, text: document.body?.innerText || ''})", returnByValue: true,
+        });
+        const page = evaluation.result.value;
+        if (page && page.url === config.url && page.text.includes(config.marker)) {
+          if (config.blocked) throw new Error("The browser loaded the blocked fixture page.");
+          console.log("Browser rendered the expected fixture page for " + config.url);
+          return;
+        }
+      } catch (error) {
+        if (!/execution context was destroyed|cannot find context/i.test(error.message)) throw error;
+      }
+      await wait(400);
+    }
+    throw new Error("The page furnished neither the expected DOM nonce nor a policy rejection.");
+  } finally { ws.close(); }
+}
+
+verify().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+}).finally(() => clearTimeout(deadline));
+'@
 
 Assert (-not (Test-Path $productKey) -and -not (Test-Path -LiteralPath $install) -and
     -not (Get-Service -Name $services -ErrorAction SilentlyContinue)) 'Conflict: a DataForge installation is already present.'
@@ -441,6 +601,11 @@ try {
     }
 
     $browsers = @{}
+    $node = (Get-Command node.exe).Source
+    & $node --experimental-websocket -e "if (typeof WebSocket !== 'function') process.exit(1)"
+    Assert ($LASTEXITCODE -eq 0) 'A GitHub runner Node.js version with a native WebSocket client is required.'
+    $cdpScript = Join-Path $appDir 'browser-cdp.cjs'
+    [IO.File]::WriteAllText($cdpScript, $cdpSource)
     $programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
     foreach ($browser in @('Edge','Chrome')) {
         $relative = if ($browser -eq 'Edge') { 'Microsoft\Edge\Application\msedge.exe' } else { 'Google\Chrome\Application\chrome.exe' }
@@ -450,7 +615,7 @@ try {
     }
     Write-Host 'Checking the default unrestricted state under the real standard user.'
     Invoke-Apps 37 41
-    Test-Browsers $false
+    Test-BrowserPhase 'Default' $false
     Invoke-Adapter 'Authorize'
     Wait-Until 'both protected test programs in the actual device inventory' 80 {
         $entries = (Read-Fixture 'snapshot.json').inventory
@@ -472,13 +637,21 @@ try {
     Restart-Service -Name $services
     Wait-Until 'the authenticated device after service restart' 55 { (Read-Fixture 'heartbeat.json').time -gt $beforeRestart }
     Invoke-Apps 37 -1260
-    Test-Browsers $true
+    Test-BrowserPhase 'Service restart' $true
+
+    if (@($script:acceptanceFailures | Where-Object { $_ -like 'ALLOW browser checks:*' }).Count -gt 0) {
+        Write-Host 'Isolating the browser allow list with software restrictions disabled.'
+        $webOnly = Set-Desired 'OFF' @() 'ALLOW' @('learn.qa.test')
+        Wait-Report $webOnly @('APPLIED','UNMANAGED') @('CONFIGURED')
+        Invoke-Apps 37 41
+        Test-BrowserPhase 'Web-only allow list' $true
+    }
 
     Write-Host 'Withdrawing the remote policy and verifying restored application and browser access.'
     $off = Set-Desired 'OFF' @() 'OFF' @()
     Wait-Report $off @('APPLIED','UNMANAGED') @('APPLIED','UNMANAGED')
     Invoke-Apps 37 41
-    Test-Browsers $false
+    Test-BrowserPhase 'Remote withdrawal' $false
 
     Write-Host 'Recovering locally while the HTTPS fixture is stopped.'
     $block = Set-Desired 'BLOCK' @($alphaId) 'BLOCK' @('games.qa.test')
@@ -492,7 +665,7 @@ try {
     Invoke-Apps 37 41
     Start-Fixture
     Wait-Report $block @('UNMANAGED') @('UNMANAGED')
-    Test-Browsers $false
+    Test-BrowserPhase 'Offline recovery' $false
 
     Write-Host 'Uninstalling with the policy applied and the original student hive loaded.'
     Invoke-Adapter 'Authorize'
@@ -503,8 +676,9 @@ try {
         -not (Test-Path $productKey) -and -not (Test-Path -LiteralPath (Join-Path $install 'Station.exe'))) (
         'The uninstall did not remove the services, identity and client.')
     Invoke-Apps 37 41
-    Test-Browsers $false
+    Test-BrowserPhase 'Uninstall' $false
     $complete = $true
+    Assert ($script:acceptanceFailures.Count -eq 0) ($script:acceptanceFailures -join ' | ')
     Write-Host 'Windows installation, policy and both browser acceptance checks passed.'
 } catch {
     Write-Host "Acceptance failure: $_"
