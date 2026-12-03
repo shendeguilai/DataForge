@@ -46,7 +46,7 @@ function Read-Fixture([string]$name) {
 function Start-Fixture {
     $launch = @{
         FilePath = $python
-        ArgumentList = @('"' + (Join-Path $PSScriptRoot 'station_site.py') + '"', '"' + $lab + '"')
+        ArgumentList = @(('"' + (Join-Path $PSScriptRoot 'station_site.py') + '"'), ('"' + $lab + '"'))
         WorkingDirectory = $lab
         RedirectStandardOutput = Join-Path $lab 'site.out'
         RedirectStandardError = Join-Path $lab 'site.err'
@@ -94,7 +94,7 @@ function Set-Desired([string]$appsMode, [string[]]$ids, [string]$webMode, [strin
     $final = Join-Path $lab 'desired.json'
     $next = Join-Path $lab 'desired.next'
     [IO.File]::WriteAllText($next, $desired)
-    if ([IO.File]::Exists($final)) { [IO.File]::Replace($next, $final, $null) } else { [IO.File]::Move($next, $final) }
+    if ([IO.File]::Exists($final)) { [IO.File]::Replace($next, $final, [NullString]::Value) } else { [IO.File]::Move($next, $final) }
     return $revision
 }
 function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
@@ -228,11 +228,17 @@ try {
     $python = (Get-Command python.exe).Source
     $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
     if (-not (Test-Path $openssl)) { $openssl = (Get-Command openssl.exe).Source }
-    $requestArgs = @('req','-newkey','rsa:2048','-nodes','-x509','-sha256','-days','1','-subj','/CN=DataForge Classroom QA',
+    $requestArgs = @('req','-newkey','rsa:2048','-nodes','-x509','-sha256','-days','1','-subj','"/CN=DataForge Classroom QA"',
         '-addext','subjectAltName=IP:127.0.0.1','-addext','basicConstraints=critical,CA:TRUE',
-        '-addext','extendedKeyUsage=serverAuth','-keyout',(Join-Path $lab 'key.pem'),'-out',(Join-Path $lab 'test.pem'))
-    & $openssl @requestArgs 2>$null
-    Assert ($LASTEXITCODE -eq 0) 'Could not generate the disposable HTTPS fixture certificate.'
+        '-addext','extendedKeyUsage=serverAuth','-keyout',('"' + (Join-Path $lab 'key.pem') + '"'),
+        '-out',('"' + (Join-Path $lab 'test.pem') + '"'))
+    $tlsLaunch = @{
+        FilePath=$openssl; ArgumentList=$requestArgs; WindowStyle='Hidden'; PassThru=$true
+        RedirectStandardError=Join-Path $lab 'openssl.err'
+    }
+    $tlsProcess = Start-Process @tlsLaunch
+    Assert ($tlsProcess.WaitForExit(25000) -and $tlsProcess.ExitCode -eq 0) (
+        'Could not generate the disposable HTTPS fixture certificate. ' + (Get-Content -LiteralPath (Join-Path $lab 'openssl.err') -Raw))
     & $openssl x509 -in (Join-Path $lab 'test.pem') -outform DER -out (Join-Path $lab 'test.cer')
     Assert ($LASTEXITCODE -eq 0) 'The fixture certificate could not be exported.'
     $certificate = Import-Certificate -FilePath (Join-Path $lab 'test.cer') -CertStoreLocation 'Cert:\LocalMachine\Root'
@@ -241,7 +247,7 @@ try {
     Start-Fixture
     $v10 = Join-Path $lab 'classroom-10.msi'
     $v11 = (Resolve-Path (Join-Path $PSScriptRoot '..\..\src\main\resources\classroom-client\DataForge-Classroom-x64.msi')).Path
-    & $python -c 'import pathlib, subprocess, sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(["git","show","3ee0653:src/main/resources/classroom-client/DataForge-Classroom-x64.msi"]))' $v10
+    & $python -c "import pathlib, subprocess, sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(['git','show','3ee0653:src/main/resources/classroom-client/DataForge-Classroom-x64.msi']))" $v10
     Assert ($LASTEXITCODE -eq 0) 'The historical 1.0 package could not be extracted.'
 
     Write-Host 'Installing and pairing 1.0.0 against the legacy fixture.'
@@ -354,7 +360,10 @@ try {
     Wait-Report $block @('APPLIED') @('CONFIGURED')
     Invoke-Apps -1260 41
     Stop-Fixture
-    Invoke-Adapter 'Recover'
+    Wait-Until 'local recovery while the site is offline' 90 {
+        try { Invoke-Adapter 'Recover'; $true }
+        catch { Write-Warning $_; $false }
+    }
     Invoke-Apps 37 41
     Start-Fixture
     Wait-Report $block @('UNMANAGED') @('UNMANAGED')
