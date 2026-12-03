@@ -111,7 +111,7 @@ function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
         throw
     }
 }
-function Start-Student([string]$program, [switch]$Capture) {
+function Start-Student([string]$program) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
     $launch = [Diagnostics.ProcessStartInfo]::new($ps, "-NoProfile -NonInteractive -EncodedCommand $encoded")
     $launch.UseShellExecute = $false
@@ -121,21 +121,31 @@ function Start-Student([string]$program, [switch]$Capture) {
     $launch.Domain = $env:COMPUTERNAME
     $launch.Password = $credential.Password
     $launch.LoadUserProfile = $true
-    $launch.RedirectStandardOutput = $Capture.IsPresent
-    $launch.RedirectStandardError = $Capture.IsPresent
     [Diagnostics.Process]::Start($launch)
 }
 function Invoke-Student([string]$program) {
-    $child = Start-Student $program -Capture
+    $diagnostics = Join-Path $studentOutput ('probe-error-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
+    $wrapper = @'
+try {
+    $program = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('__PROGRAM__'))
+    & ([ScriptBlock]::Create($program))
+    exit 0
+} catch {
+    (($_ | Out-String) + $_.ScriptStackTrace) | Set-Content -LiteralPath '__DIAGNOSTICS__' -Encoding UTF8
+    exit 1
+}
+'@
+    # CreateProcessWithLogonW does not use the parent's redirected handles across accounts.
+    $child = Start-Student ($wrapper.Replace('__PROGRAM__', $encoded).Replace('__DIAGNOSTICS__', $diagnostics))
     try {
-        $stdout = $child.StandardOutput.ReadToEndAsync()
-        $stderr = $child.StandardError.ReadToEndAsync()
         if (-not $child.WaitForExit(75000)) {
             try { $child.Kill() } catch { Write-Warning "Probe cleanup: $_" }
             throw 'The real standard-user probe timed out.'
         }
         if ($child.ExitCode -ne 0) {
-            throw ("The standard-user probe failed ({0}). {1} {2}" -f $child.ExitCode,$stdout.Result,$stderr.Result)
+            $details = if (Test-Path -LiteralPath $diagnostics) { Get-Content -LiteralPath $diagnostics -Raw }
+            throw ("The standard-user probe failed ({0}). {1}" -f $child.ExitCode,$details)
         }
     } finally {
         $child.Dispose()
