@@ -113,6 +113,8 @@ function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
             $observed = (Read-Fixture 'snapshot.json').report
             $observed.revision -eq $revision -and $observed.appsStatus -in $apps -and $observed.webStatus -in $web
         }
+        Write-Host "Site acknowledged revision $revision."
+        Show-PolicyReport
     } catch {
         Show-PolicyReport
         throw
@@ -156,7 +158,8 @@ function Show-AppLockerDiagnostics([string]$phase) {
     try {
         $simulated = Get-AppLockerPolicy -Effective | Test-AppLockerPolicy -Path @($alpha,$beta) -User "$env:COMPUTERNAME\$student"
         foreach ($decision in $simulated) {
-            Write-Host "Test-AppLockerPolicy $([IO.Path]::GetFileName($decision.Path)) decision=$($decision.PolicyDecision)"
+            $file = if ($decision.FilePath) { $decision.FilePath } else { $decision.Path }
+            Write-Host "Test-AppLockerPolicy $([IO.Path]::GetFileName($file)) decision=$($decision.PolicyDecision)"
         }
     } catch { Write-Warning "Effective-policy simulation: $_" }
     try {
@@ -282,12 +285,13 @@ function Run-App([string]$path) {
         $actual.alpha -eq $alphaResult -and $actual.beta -eq $betaResult) (
         "Native app results for SID $($actual.sid) were $($actual.alpha), $($actual.beta). Expected $alphaResult, $betaResult.")
 }
-function Invoke-Browser([string]$browser, [string]$hostname, [bool]$blocked) {
+function Invoke-Browser([string]$browser, [string]$hostname, [bool]$blocked, [switch]$SiteOrigin) {
     Write-Host "$browser browser probe for $hostname (blocked=$blocked)."
     $exe = $browsers[$browser]
     $stem = Join-Path $studentOutput ([Guid]::NewGuid().ToString('N'))
     $nonce = [Guid]::NewGuid().ToString('N')
-    $url = 'http://' + $hostname + ':18500/?probe=' + $nonce
+    $origin = if ($SiteOrigin) { 'https://127.0.0.1:18499' } else { 'http://' + $hostname + ':18500' }
+    $url = $origin + '/?probe=' + $nonce
     $code = @'
 $ErrorActionPreference = 'Stop'
 $launch = @{
@@ -373,6 +377,30 @@ function Test-BrowserPhase([string]$phase, [bool]$gamesBlocked) {
         Write-Host "Independent browser check failed during $($phase): $_"
         Show-AppLockerDiagnostics "$phase after browser failures"
     }
+}
+function Test-RequiredSite {
+    foreach ($browser in @('Edge','Chrome')) {
+        try { Invoke-Browser $browser '127.0.0.1' $false -SiteOrigin }
+        catch {
+            $script:acceptanceFailures += "Classroom HTTPS origin in $($browser): $_"
+            Write-Host "Classroom HTTPS origin check failed in $($browser): $_"
+        }
+    }
+}
+function Test-RestoredApps([string]$phase) {
+    try { Invoke-Apps 37 41; return $true }
+    catch {
+        $script:acceptanceFailures += "$phase native app recovery: $_"
+        Write-Host "The apps were still restricted after $($phase): $_"
+        Show-AppLockerDiagnostics "$phase after initial recovery failure"
+        return $false
+    }
+}
+function Check-DelayedRestoration([string]$phase) {
+    Start-Sleep -Seconds 8
+    try { Invoke-Apps 37 41; Write-Host "App access eventually returned after $phase." }
+    catch { Write-Host "App access remained restricted after $($phase): $_" }
+    Show-AppLockerDiagnostics "$phase delayed observation"
 }
 function Test-Restrictions([string]$phase, [string]$revision, [int]$alphaExitCode, [int]$betaExitCode) {
     $failures = @()
@@ -633,6 +661,7 @@ try {
     Write-Host 'Applying an allow list and restarting both services without losing binding or policy.'
     $allow = Set-Desired 'ALLOW' @($alphaId) 'ALLOW' @('learn.qa.test')
     Test-Restrictions 'ALLOW' $allow 37 -1260
+    Test-RequiredSite
     $beforeRestart = (Read-Fixture 'heartbeat.json').time
     Restart-Service -Name $services
     Wait-Until 'the authenticated device after service restart' 55 { (Read-Fixture 'heartbeat.json').time -gt $beforeRestart }
@@ -649,34 +678,64 @@ try {
 
     Write-Host 'Withdrawing the remote policy and verifying restored application and browser access.'
     $off = Set-Desired 'OFF' @() 'OFF' @()
-    Wait-Report $off @('APPLIED','UNMANAGED') @('APPLIED','UNMANAGED')
-    Invoke-Apps 37 41
+    try {
+        Wait-Report $off @('APPLIED','UNMANAGED') @('APPLIED','UNMANAGED')
+        Show-AppLockerDiagnostics 'Remote withdrawal reported'
+    } catch {
+        $script:acceptanceFailures += "Remote withdrawal report: $_"
+        Write-Host "Remote withdrawal report failed: $_"
+        Show-AppLockerDiagnostics 'Remote withdrawal report failure'
+    }
+    $withdrawn = Test-RestoredApps 'Remote withdrawal'
     Test-BrowserPhase 'Remote withdrawal' $false
+    if (-not $withdrawn) { Check-DelayedRestoration 'Remote withdrawal' }
 
     Write-Host 'Recovering locally while the HTTPS fixture is stopped.'
     $block = Set-Desired 'BLOCK' @($alphaId) 'BLOCK' @('games.qa.test')
     Wait-Report $block @('APPLIED') @('CONFIGURED')
     Invoke-Apps -1260 41
+    $offlineRestored = $false
     Stop-Fixture
-    Wait-Until 'local recovery while the site is offline' 90 {
-        try { Invoke-Adapter 'Recover'; $true }
-        catch { Write-Warning $_; $false }
+    try {
+        Wait-Until 'local recovery while the site is offline' 120 {
+            try { Invoke-Adapter 'Recover'; $true }
+            catch { Write-Warning $_; $false }
+        }
+        Show-AppLockerDiagnostics 'Offline recovery reported'
+        $offlineRestored = Test-RestoredApps 'Offline recovery'
+        if (-not $offlineRestored) { Check-DelayedRestoration 'Offline recovery' }
+    } catch {
+        $script:acceptanceFailures += "Offline recovery: $_"
+        Write-Host "Offline recovery failed: $_"
+        Show-AppLockerDiagnostics 'Offline recovery command failure'
+    } finally {
+        Start-Fixture
     }
-    Invoke-Apps 37 41
-    Start-Fixture
-    Wait-Report $block @('UNMANAGED') @('UNMANAGED')
+    try { Wait-Report $block @('UNMANAGED') @('UNMANAGED') }
+    catch {
+        $script:acceptanceFailures += "Offline recovery report: $_"
+        Write-Host "Offline recovery report failed: $_"
+        Show-AppLockerDiagnostics 'Offline recovery report failure'
+    }
     Test-BrowserPhase 'Offline recovery' $false
 
     Write-Host 'Uninstalling with the policy applied and the original student hive loaded.'
     Invoke-Adapter 'Authorize'
     Wait-Report $block @('APPLIED') @('CONFIGURED')
     Invoke-Apps -1260 41
-    Invoke-Installer '/x' '{112C1F83-9387-4BD0-B972-5A28D45F3976}' 'uninstall-11'
+    try { Invoke-Installer '/x' '{112C1F83-9387-4BD0-B972-5A28D45F3976}' 'uninstall-11' }
+    catch {
+        Show-AppLockerDiagnostics 'Uninstall failure'
+        $null = Test-RestoredApps 'Failed uninstall'
+        Test-BrowserPhase 'Failed uninstall' $false
+        throw
+    }
     Assert (-not (Get-Service -Name $services -ErrorAction SilentlyContinue) -and
         -not (Test-Path $productKey) -and -not (Test-Path -LiteralPath (Join-Path $install 'Station.exe'))) (
         'The uninstall did not remove the services, identity and client.')
-    Invoke-Apps 37 41
+    $uninstallRestored = Test-RestoredApps 'Uninstall'
     Test-BrowserPhase 'Uninstall' $false
+    if (-not $uninstallRestored) { Check-DelayedRestoration 'Uninstall' }
     $complete = $true
     Assert ($script:acceptanceFailures.Count -eq 0) ($script:acceptanceFailures -join ' | ')
     Write-Host 'Windows installation, policy and both browser acceptance checks passed.'

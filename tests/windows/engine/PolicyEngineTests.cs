@@ -20,7 +20,7 @@ internal static class PolicyEngineTests {
     private static int Main() {
         var cases = new Action[] { Inputs, BrowserModesAndRecovery, BrowserConflict, BrowserRollback, BrowserUncertainWrite,
             AppLockerScope, AppLockerMixedInventory, AppLockerOrganization, AppLockerRollback, AppLockerRecovery,
-            AppLockerWaitsForRuntime, AppLockerRuntimeRejects };
+            AppLockerWaitsForRuntime, AppLockerRuntimeRejects, AppLockerRestoreWaitsBeforeNewRules, AppLockerRestorePreservesCompetingPolicy };
         foreach (Action test in cases) {
             test();
             Console.WriteLine("PASS " + test.Method.Name);
@@ -203,7 +203,43 @@ internal static class PolicyEngineTests {
             Check(store.Writes == 2 && state.Read("app-locker.xml") != null);
             store.Runtime = AppLockerRuntime.Loaded;
             Equal("APPLIED", engine.Apply(Student, "OFF", new string[0], null).Status);
-            Check(store.Writes == 2 && state.Read("app-locker.xml") == null);
+            Check(store.Writes == 3 && state.Read("app-locker.xml") == null);
+        });
+    }
+
+    private static void AppLockerRestoreWaitsBeforeNewRules() {
+        InState(state => {
+            var store = new MemoryApps();
+            var engine = new AppLockerTrack(store, new Programs(), state);
+            Equal("APPLIED", engine.Apply(Student, "ALLOW", new[] { Present }, Inventory()).Status);
+            store.Runtime = AppLockerRuntime.Waiting;
+            Equal("PENDING", engine.Apply(Student, "OFF", new string[0], null).Status);
+            XElement neutral = store.Local;
+            Check(!neutral.Descendants().Any(rule => (string)rule.Attribute("Action") == "Deny"));
+            Check(!AppLockerTrack.PolicyEqual(neutral, AppLockerTrack.Empty()));
+            Equal("PENDING", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Check(store.Writes == 2 && AppLockerTrack.PolicyEqual(store.Local, neutral));
+            store.Runtime = AppLockerRuntime.Loaded;
+            engine = new AppLockerTrack(store, new Programs(), state);
+            Equal("PENDING", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Check(store.Writes == 3 && state.Read("app-locker.xml") == null);
+            Equal("APPLIED", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Check(store.Writes == 4);
+        });
+    }
+
+    private static void AppLockerRestorePreservesCompetingPolicy() {
+        InState(state => {
+            var store = new MemoryApps();
+            var engine = new AppLockerTrack(store, new Programs(), state);
+            Equal("APPLIED", engine.Apply(Student, "ALLOW", new[] { Present }, Inventory()).Status);
+            store.Runtime = AppLockerRuntime.Waiting;
+            Equal("PENDING", engine.Apply(Student, "OFF", new string[0], null).Status);
+            XElement exe = store.Local.Elements("RuleCollection").First(c => (string)c.Attribute("Type") == "Exe");
+            exe.Add(new XElement("FilePathRule", new XAttribute("Id", Guid.NewGuid()), new XAttribute("Name", "School rule")));
+            Equal("CONFLICT", engine.Apply(Student, "OFF", new string[0], null).Status);
+            Check(store.Writes == 2 && state.Read("app-locker.xml") != null);
+            Check(store.Local.Descendants().Any(rule => (string)rule.Attribute("Name") == "School rule"));
         });
     }
 
@@ -305,7 +341,7 @@ internal static class PolicyEngineTests {
             return true;
         }
 
-        public AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since) {
+        public AppLockerRuntime Refresh(XElement expected, bool activation, DateTime since, XElement displaced) {
             if (!AppLockerTrack.PolicyEqual(expected, Local)) return AppLockerRuntime.Waiting;
             return !activation && Runtime == AppLockerRuntime.Rejected ? AppLockerRuntime.Loaded : Runtime;
         }

@@ -30,9 +30,12 @@ function Test-AppLockerPolicy([string]$XmlPolicy, [string[]]$Path, [string]$User
     $source = $source.Replace('$moduleFile = Join-Path $PSHOME ''Modules\AppLocker\AppLocker.psd1''', '$moduleFile = $env:DataForgeTestAppLockerModule')
     $source = $source.Replace('(Test-Path -LiteralPath $moduleFile -PathType Leaf) -and (Test-CompatibleVersion)', '$true')
     $source = $source.Replace('& $gpupdate /target:computer /force /wait:12 | Out-Null', 'return $true')
-    if ($source -notmatch '\$moduleFile = \$env:DataForgeTestAppLockerModule' -or $source -match '& \$gpupdate') {
+    $source = $source.Replace("'HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2\' + " + '$kind', '(Join-Path $env:DataForgeTestPolicyRules $kind)')
+    $source = $source.Replace('$_.PSChildName', '$_.Name')
+    if ($source -notmatch '\$moduleFile = \$env:DataForgeTestAppLockerModule' -or $source -match '& \$gpupdate' -or $source -match 'HKLM:[^\r\n]+SrpV2') {
         throw 'Fakes were not connected to the AppLocker adapter'
     }
+    $env:DataForgeTestPolicyRules = $folder.FullName
     $adapter = [scriptblock]::Create($source)
     function Get-CimInstance { [pscustomobject]@{ PartOfDomain = $false } }
     function Get-Service { [pscustomobject]@{ Status = 'Running' } }
@@ -62,22 +65,27 @@ function Test-AppLockerPolicy([string]$XmlPolicy, [string[]]$Path, [string]$User
     $verify = Invoke-TestAdapter 'Verify' ('<Verification sid="' + $sid + '" maintenanceProbe="C:\test\approved.exe"><Policy>' + $empty +
         '</Policy><Allowed><Path>C:\test\approved.exe</Path></Allowed><Denied><Path>C:\test\blocked.exe</Path></Denied></Verification>')
     if ($verify.Result.ok -ne 'true') { throw 'Unexpected policy verification result' }
-    $next = '<AppLockerPolicy Version="1"><RuleCollection Type="Exe" EnforcementMode="Enabled"/></AppLockerPolicy>'
+    $next = '<AppLockerPolicy Version="1"><RuleCollection Type="Exe" EnforcementMode="Enabled"><FilePathRule Id="766a5186-771c-48a5-ae21-03922867d1ae"/></RuleCollection></AppLockerPolicy>'
     $replace = Invoke-TestAdapter 'Replace' ('<Replacement activation="false"><Expected>' + $empty + '</Expected><Next>' + $next + '</Next></Replacement>')
     if ($replace.Result.ok -ne 'true') { throw 'Expected fake replacement result' }
     $changed = Invoke-TestAdapter 'Replace' ('<Replacement activation="false"><Expected>' + $empty + '</Expected><Next>' + $empty + '</Next></Replacement>')
     if ($changed.Result.ok -ne 'false') { throw 'AppLocker adapter overwrote a concurrent edit' }
     $since = [System.Xml.XmlConvert]::ToString([DateTime]::UtcNow, [System.Xml.XmlDateTimeSerializationMode]::Utc)
     $refresh = '<Refresh activation="false" since="' + $since + '"><Expected>' + $next + '</Expected></Refresh>'
+    $fakeRegistry = New-Item -ItemType Directory -Path (Join-Path $folder.FullName 'Exe')
+    $fakeEntry = New-Item -ItemType Directory -Path (Join-Path $fakeRegistry.FullName '{766a5186-771c-48a5-ae21-03922867d1ae}')
     $script:eventId = 8001
     if ((Invoke-TestAdapter 'Refresh' $refresh).Result.runtime -ne 'loaded') { throw 'Expected fake runtime confirmation' }
+    Remove-Item -LiteralPath $fakeEntry.FullName
+    Remove-Item -LiteralPath $fakeRegistry.FullName
+    if ((Invoke-TestAdapter 'Refresh' $refresh).Result.runtime -ne 'waiting') { throw 'An event alone must not certify absent published rules' }
     $script:eventId = 8000
     if ((Invoke-TestAdapter 'Refresh' $refresh).Result.runtime -ne 'rejected') { throw 'Expected fake runtime rejection' }
     'PASS AppLocker adapter read, hashes, verification, guarded replacement and runtime refresh using a fake module'
 } finally {
     Remove-Module -Name DataForgeTestAppLocker -ErrorAction SilentlyContinue
     $env:PSModulePath = $beforeModulePath
-    Remove-Item Env:DataForgeTestAppLockerModule, Env:DataForgeTestAppLockerPolicy -ErrorAction SilentlyContinue
+    Remove-Item Env:DataForgeTestAppLockerModule, Env:DataForgeTestAppLockerPolicy, Env:DataForgeTestPolicyRules -ErrorAction SilentlyContinue
     Get-ChildItem -LiteralPath $folder.FullName -File | Remove-Item
     Remove-Item -LiteralPath $folder.FullName
 }

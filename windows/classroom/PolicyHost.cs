@@ -182,12 +182,27 @@ namespace DataForge.Classroom {
         internal static void RequireRestore(string state) {
             var restored = RestoreOwned(state);
             WriteReport(null, null, restored);
-            if (!Restored(restored)) {
-                string message = "策略恢复尚未完成。请让原学生账户登录，再在本机策略管理界面重试。 " + (restored.Detail ?? SafeDetail(restored));
-                File.WriteAllText(Path.Combine(state, "last-restore.txt"), message);
-                throw new InvalidOperationException(message);
+            string message = RecordRestoration(state, restored);
+            if (message != null) throw new InvalidOperationException(message);
+        }
+
+        private static string RecordRestoration(string state, PolicyResult result) {
+            string path = Path.Combine(state, "last-restore.txt");
+            if (Restored(result)) {
+                File.Delete(path);
+                return null;
             }
-            File.Delete(Path.Combine(state, "last-restore.txt"));
+            string guidance = result.WebStatus == "PENDING" || result.WebStatus == "PARTIAL"
+                ? "请让原学生账户登录，再在本机策略管理界面重试。"
+                : "请在本机策略管理界面检查 Windows 的恢复状态。";
+            string message = "策略恢复尚未完成。" + guidance + " " + (result.Detail ?? SafeDetail(result));
+            File.WriteAllText(path, message);
+            return message;
+        }
+
+        private static bool InstallerCanWait(PolicyResult result) {
+            return (result.AppsStatus == "PENDING" || result.AppsStatus == "CONFIGURED") &&
+                (result.WebStatus == "APPLIED" || result.WebStatus == "UNMANAGED" || result.WebStatus == "CONFLICT");
         }
 
         internal static void SaveSettings(string studentSid, bool startAppIdentity, PortableApp[] portable) {
@@ -235,16 +250,26 @@ namespace DataForge.Classroom {
         internal static int InstallerRestore() {
             try {
                 if (!WindowsIdentity.GetCurrent().IsSystem) return 1;
-                Locked(state => {
-                    try { RequireRestore(state); }
-                    catch (Exception) {
+                var deadline = DateTime.UtcNow.AddSeconds(200);
+                while (true) {
+                    var result = Locked(state => {
                         var settings = Settings();
-                        settings.recoveryRequired = true;
-                        PolicyStore.Write("Settings", settings);
-                        throw;
-                    }
-                    return 0;
-                });
+                        if (!settings.recoveryRequired) {
+                            settings.recoveryRequired = true;
+                            PolicyStore.Write("Settings", settings);
+                        }
+                        var restored = RestoreOwned(state);
+                        WriteReport(null, null, restored);
+                        if (RecordRestoration(state, restored) == null) {
+                            settings.recoveryRequired = false;
+                            PolicyStore.Write("Settings", settings);
+                        }
+                        return restored;
+                    });
+                    if (Restored(result)) break;
+                    if (!InstallerCanWait(result) || DateTime.UtcNow >= deadline) return 1;
+                    Thread.Sleep(3000);
+                }
                 string directory = Path.Combine(Path.GetDirectoryName(typeof(Station).Assembly.Location), "Policy State");
                 try {
                     File.Delete(Path.Combine(directory, "host.lock"));
@@ -292,6 +317,7 @@ namespace DataForge.Classroom {
             PolicyResult result;
             if (owned != null && (owned.sid != sid || owned.binding != binding || settings.recoveryRequired || (current && request.connection != null))) {
                 result = RestoreOwned(state);
+                RecordRestoration(state, result);
                 if (!Restored(result)) {
                     WriteReport(binding, desired == null ? null : desired.revision, result);
                     nextApply = DateTime.UtcNow.AddSeconds(30);
@@ -303,6 +329,7 @@ namespace DataForge.Classroom {
                 StartAppIdentity();
             if (desired != null && desired.policy.apps.mode == "OFF" && desired.policy.web.mode == "OFF") {
                 result = RestoreOwned(state);
+                if (owned != null) RecordRestoration(state, result);
             } else if (sid == null || binding == null || settings.recoveryRequired || (current && request.connection != null)) {
                 string status = current && request.connection == "UNSUPPORTED" ? "UNSUPPORTED" : "UNMANAGED";
                 result = new PolicyResult {AppsStatus=status,WebStatus=status,
