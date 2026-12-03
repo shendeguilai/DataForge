@@ -3,18 +3,35 @@
 
   const originalFetch = window.fetch.bind(window);
   let csrfPromise = null;
+  let transportPromise = null;
   async function csrfToken(refresh = false) {
     if (!csrfPromise || refresh) csrfPromise = originalFetch('/api/auth/csrf', {cache: 'no-store'})
       .then(async response => {if (!response.ok) throw new Error('暂时无法连接服务器，请稍后重试');return response.json();})
       .catch(error => {csrfPromise = null;throw error;});
     return csrfPromise;
   }
-  window.DataForgeAuth = {csrf: csrfToken};
+  async function redirectToSecureLogin(tab = 'login', next = window.location.pathname + window.location.search) {
+    if (window.location.protocol === 'https:') return false;
+    if (!transportPromise) transportPromise = originalFetch('/api/auth/transport', {cache:'no-store'})
+      .then(async response => {if (!response.ok) throw new Error('暂时无法读取安全登录入口'); return response.json();})
+      .catch(error => {transportPromise = null; throw error;});
+    const {httpsOrigin} = await transportPromise;
+    if (!httpsOrigin) return false;
+    const target = new URL('/tools.html',httpsOrigin);
+    target.searchParams.set('auth',tab === 'register' ? 'register' : 'login');
+    if (next) target.searchParams.set('next',next);
+    window.location.assign(target.href);
+    return true;
+  }
+  window.DataForgeAuth = {csrf:csrfToken,redirectToSecureLogin};
   window.fetch = async function(input, options = {}) {
     const url = new URL(input instanceof Request ? input.url : input, window.location.href);
     const method = (options.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
     if (url.origin !== window.location.origin || ['GET','HEAD','OPTIONS'].includes(method)
         || (url.pathname.startsWith('/api/classroom/share/') && options.credentials === 'omit')) return originalFetch(input, options);
+    if (['/api/auth/login','/api/auth/register','/api/auth/password'].includes(url.pathname)
+        && await redirectToSecureLogin(url.pathname.endsWith('/register') ? 'register' : 'login'))
+      throw new Error('请在 HTTPS 页面继续登录');
     // Clone requests before sending so a rejected CSRF request can be retried once, before any mutation occurs.
     const saved = input instanceof Request ? input.clone() : input;
     const send = async refresh => {

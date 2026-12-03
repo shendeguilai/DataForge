@@ -12,22 +12,29 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
 @Configuration
+@Import(PublicHttps.class)
 public class SecurityConfig {
     @Bean
     public PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
 
     @Bean
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, PublicHttps publicHttps) throws Exception {
+        if (publicHttps.origin() != null)
+            http.addFilterAfter(publicHttps.transportFilter(), SecurityContextHolderFilter.class);
         http.csrf(csrf -> csrf.ignoringRequestMatchers("/api/auth/login", "/api/auth/register",
                         "/api/tools/csp-sim/student/**", "/api/tools/csp-sim/join/**", "/api/tools/csp-sim/worker/**",
                         "/api/classroom/device/**", "/api/classroom/share/**"))
-                .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))
+                .headers(headers -> {
+                    headers.frameOptions(frame -> frame.sameOrigin());
+                    if (publicHttps.origin() != null) headers.httpStrictTransportSecurity(hsts -> hsts.disable());
+                })
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .authorizeHttpRequests(authorize -> authorize
                 .requestMatchers("/", "/index.html", "/data-generator.html", "/workbench.js", "/workbench.css", "/algorithms.html", "/hanoi.html", "/fenwick.html", "/tools.html", "/csp-paper-studio.html",
@@ -40,7 +47,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET,"/api/tools/catalog").permitAll()
                 .requestMatchers("/api/classroom/device/**", "/api/classroom/share/**", "/classroom-share.html",
                         "/classroom-share.js", "/classroom.css").permitAll()
-                .requestMatchers("/api/auth/csrf").permitAll()
+                .requestMatchers("/api/auth/csrf", "/api/auth/transport").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/register").permitAll()
                 .requestMatchers("/csp-sim-student.html", "/csp-sim.css", "/csp-sim.js",
                         "/api/tools/csp-sim/join/**", "/api/tools/csp-sim/student/**", "/api/tools/csp-sim/worker/**").permitAll()

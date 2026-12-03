@@ -1,0 +1,49 @@
+services:
+  app:
+    ports: !reset []
+    environment:
+      DATAFORGE_PUBLIC_HTTPS_ORIGIN: https://${DATAFORGE_GATEWAY_HOST:?managed gateway host required}
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+      SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: '172[.]30[.]73[.]2'
+    networks:
+      - default
+      - gateway-backend
+
+  gateway:
+    image: ${DATAFORGE_REGISTRY_PREFIX:-}dataforge:${DATAFORGE_IMAGE_TAG:-local}
+    entrypoint: ["/usr/local/bin/caddy"]
+    command: ["run", "--config", "/etc/dataforge/Caddyfile", "--adapter", "caddyfile"]
+    user: "10001:10001"
+    environment:
+      DATAFORGE_GATEWAY_HOST: ${DATAFORGE_GATEWAY_HOST:?managed gateway host required}
+      DATAFORGE_GATEWAY_HTTP_PORT: ${PUBLIC_PORT:-8080}
+      XDG_DATA_HOME: /var/lib/dataforge/gateway/data
+      XDG_CONFIG_HOME: /var/lib/dataforge/gateway/config
+    labels:
+      cn.datacraft.gateway.host: ${DATAFORGE_GATEWAY_HOST:?managed gateway host required}
+    ports:
+      - "${PUBLIC_PORT:-8080}:8080"
+      - "443:8443"
+    networks:
+      gateway-backend:
+        ipv4_address: 172.30.73.2
+    volumes:
+      - gateway-state:/var/lib/dataforge/gateway
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+networks:
+  gateway-backend:
+    ipam:
+      config:
+        - subnet: 172.30.73.0/29
+
+volumes:
+  gateway-state:

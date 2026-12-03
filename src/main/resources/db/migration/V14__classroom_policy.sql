@@ -1,0 +1,9 @@
+ALTER TABLE classroom_rooms ADD COLUMN policy_json TEXT;
+ALTER TABLE classroom_seats ADD COLUMN policy_override_json TEXT;
+ALTER TABLE classroom_seats ADD COLUMN policy_revision VARCHAR(36);
+ALTER TABLE classroom_seats ADD COLUMN policy_last_sync BIGINT;
+ALTER TABLE classroom_seats ADD COLUMN policy_report_json TEXT;
+ALTER TABLE classroom_seats ADD COLUMN policy_report_at BIGINT;
+ALTER TABLE classroom_seats ADD COLUMN inventory_json TEXT;
+ALTER TABLE classroom_seats ADD COLUMN inventory_at BIGINT;
+ALTER TABLE classroom_seats ADD COLUMN inventory_scan_requested BOOLEAN;

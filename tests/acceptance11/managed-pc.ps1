@@ -73,6 +73,7 @@ function Invoke-Installer([string]$action, [string]$target, [string]$label) {
         WindowStyle = 'Hidden'; PassThru = $true
     }
     $msi = Start-Process @launch
+    $null = $msi.Handle
     Assert ($msi.WaitForExit(150000)) "MSI $label exceeded its time limit."
     if ($msi.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 85 | Write-Host }
@@ -121,6 +122,7 @@ function Start-Student([string]$program) {
 }
 function Invoke-Student([string]$program) {
     $child = Start-Student $program
+    $null = $child.Handle
     if (-not $child.WaitForExit(75000)) {
         Stop-Process -Id $child.Id -ErrorAction SilentlyContinue
         throw 'The real standard-user probe timed out.'
@@ -228,17 +230,14 @@ try {
     $python = (Get-Command python.exe).Source
     $openssl = Join-Path $env:ProgramFiles 'Git\usr\bin\openssl.exe'
     if (-not (Test-Path $openssl)) { $openssl = (Get-Command openssl.exe).Source }
-    $requestArgs = @('req','-newkey','rsa:2048','-nodes','-x509','-sha256','-days','1','-subj','"/CN=DataForge Classroom QA"',
+    $keyPem = Join-Path $lab 'key.pem'
+    $certPem = Join-Path $lab 'test.pem'
+    $requestArgs = @($openssl,'req','-newkey','rsa:2048','-nodes','-x509','-sha256','-days','1','-subj','/CN=DataForge Classroom QA',
         '-addext','subjectAltName=IP:127.0.0.1','-addext','basicConstraints=critical,CA:TRUE',
-        '-addext','extendedKeyUsage=serverAuth','-keyout',('"' + (Join-Path $lab 'key.pem') + '"'),
-        '-out',('"' + (Join-Path $lab 'test.pem') + '"'))
-    $tlsLaunch = @{
-        FilePath=$openssl; ArgumentList=$requestArgs; WindowStyle='Hidden'; PassThru=$true
-        RedirectStandardError=Join-Path $lab 'openssl.err'
-    }
-    $tlsProcess = Start-Process @tlsLaunch
-    Assert ($tlsProcess.WaitForExit(25000) -and $tlsProcess.ExitCode -eq 0) (
-        'Could not generate the disposable HTTPS fixture certificate. ' + (Get-Content -LiteralPath (Join-Path $lab 'openssl.err') -Raw))
+        '-addext','extendedKeyUsage=serverAuth','-keyout',$keyPem,'-out',$certPem)
+    & $python -c "import subprocess, sys; p = subprocess.run(sys.argv[1:], capture_output=True, timeout=25); print(p.stderr.decode(errors='replace') if p.returncode else '', end=''); sys.exit(p.returncode)" @requestArgs
+    Assert ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $keyPem) -and (Test-Path -LiteralPath $certPem)) (
+        'Could not generate the disposable HTTPS fixture certificate.')
     & $openssl x509 -in (Join-Path $lab 'test.pem') -outform DER -out (Join-Path $lab 'test.cer')
     Assert ($LASTEXITCODE -eq 0) 'The fixture certificate could not be exported.'
     $certificate = Import-Certificate -FilePath (Join-Path $lab 'test.cer') -CertStoreLocation 'Cert:\LocalMachine\Root'

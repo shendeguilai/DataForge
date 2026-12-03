@@ -76,9 +76,27 @@ jobs:
           ADMIN_PASSWORD: ci-admin-password
           INVITE_CODE: ci-invite-code
           DATAFORGE_SECRET: ci-encryption-secret-0123456789
-        run: docker compose -f compose.prod.yml config >/dev/null
+        run: |
+          docker compose -f compose.prod.yml config --quiet
+          DATAFORGE_GATEWAY_HOST=192.0.2.15 docker compose -f compose.prod.yml -f deploy/compose.gateway.yml config --format json |
+            jq -e '((.services.app.ports // []) | length == 0) and
+              (.services.app.environment.DATAFORGE_PUBLIC_HTTPS_ORIGIN == "https://192.0.2.15") and
+              (.services.app.environment.SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES == "172[.]30[.]73[.]2") and
+              (.services.gateway.networks["gateway-backend"].ipv4_address == "172.30.73.2") and
+              (.services.gateway.ports | map(.published | tostring) | sort == ["443", "8080"]) and
+              (.services.gateway.image == .services.app.image)' >/dev/null
       - name: Build production image
         run: docker build -t dataforge:ci .
+      - name: Validate the packaged gateway without reaching ACME
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+            --entrypoint /usr/local/bin/caddy -e DATAFORGE_GATEWAY_HOST=192.0.2.15 \
+            -e DATAFORGE_GATEWAY_HTTP_PORT=8080 -e XDG_DATA_HOME=/tmp -e XDG_CONFIG_HOME=/tmp \
+            dataforge:ci adapt --config /etc/dataforge/Caddyfile --adapter caddyfile --validate |
+            jq -e '(.apps.http.servers | map(.listen[]) | sort == [":8080", ":8443"]) and
+              (.apps.http.servers | map(.tls_connection_policies[]?.default_sni) | index("192.0.2.15") != null) and
+              (.apps.tls.automation.policies[0].issuers[0] |
+                .profile == "shortlived" and .challenges.http.disabled and .challenges["tls-alpn"].alternate_port == 8443)' >/dev/null
       - name: Build CSP Paper Studio image
         run: docker build -t dataforge-csp-studio:ci services/csp-paper-studio
       - name: Run CSP Paper Studio regression tests

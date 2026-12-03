@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Security.AccessControl;
@@ -10,8 +11,8 @@ using System.Windows.Forms;
 using System.ServiceProcess;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 [assembly: System.Reflection.AssemblyProduct("DataForge Classroom")]
 
 namespace DataForge.Classroom {
@@ -35,7 +36,7 @@ namespace DataForge.Classroom {
     public sealed class LocalView { public string status { get; set; } public Offer offer { get; set; } }
 
     internal static class Station {
-        internal const string Version = "1.0.0";
+        internal const string Version = "1.1.0";
         internal const string Pipe = "DataForge.Classroom.Student.v1";
         internal const string Root = @"SOFTWARE\DataForge\Classroom";
         internal static string Json(object value) { return new JavaScriptSerializer().Serialize(value); }
@@ -68,7 +69,16 @@ namespace DataForge.Classroom {
                 if ((int)response.StatusCode < 200 || (int)response.StatusCode >= 300)
                     throw new IOException("网站未接受请求，请核对 HTTPS 根地址。");
                 if ((int)response.StatusCode == 204) return default(T);
-                using (var reader = new StreamReader(response.GetResponseStream())) return Decode<T>(reader.ReadToEnd());
+                using (var reader = new StreamReader(response.GetResponseStream())) {
+                    var json = new StringBuilder();
+                    char[] buffer = new char[4096];
+                    int count;
+                    while ((count = reader.Read(buffer, 0, buffer.Length)) != 0) {
+                        if (json.Length + count > 131072) throw new IOException("网站回复过大。");
+                        json.Append(buffer, 0, count);
+                    }
+                    return Decode<T>(json.ToString());
+                }
             }
         }
         internal static Identity ReadIdentity(string value) {
@@ -76,6 +86,27 @@ namespace DataForge.Classroom {
                 var json = key == null ? null : key.GetValue(value) as string;
                 return String.IsNullOrEmpty(json) ? null : Decode<Identity>(json);
             }
+        }
+        internal static SecurityIdentifier DeviceServiceSid() {
+            using (var sha = SHA1.Create()) {
+                byte[] hash = sha.ComputeHash(Encoding.Unicode.GetBytes(ClassroomWindowsService.Id.ToUpperInvariant()));
+                return new SecurityIdentifier("S-1-5-80-" + String.Join("-", Array.ConvertAll(new[] {0,4,8,12,16},
+                    offset => BitConverter.ToUInt32(hash, offset).ToString(System.Globalization.CultureInfo.InvariantCulture))));
+            }
+        }
+        internal static RegistrySecurity IdentitySecurity() {
+            var acl = new RegistrySecurity();
+            acl.SetAccessRuleProtection(true,false);
+            foreach (var sid in new[] {new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),
+                    new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null)})
+                acl.AddAccessRule(new RegistryAccessRule(sid, RegistryRights.FullControl, AccessControlType.Allow));
+            acl.AddAccessRule(new RegistryAccessRule(DeviceServiceSid(), RegistryRights.ReadKey, AccessControlType.Allow));
+            return acl;
+        }
+        internal static void RestrictIdentityAcl() {
+            using (var key = Registry.LocalMachine.OpenSubKey(Root + @"\Identity", RegistryKeyPermissionCheck.ReadWriteSubTree,
+                RegistryRights.ChangePermissions))
+                if (key != null) key.SetAccessControl(IdentitySecurity());
         }
         internal static string Website() {
             using (var root = Registry.LocalMachine.OpenSubKey(Root))
@@ -85,51 +116,67 @@ namespace DataForge.Classroom {
             site = Origin(site);
             if (!System.Text.RegularExpressions.Regex.IsMatch(code, "^[A-Za-z0-9_-]{16}$"))
                 throw new ArgumentException("请输入 16 位一次性配对码。");
-            var acl = new RegistrySecurity();
-            acl.SetAccessRuleProtection(true,false);
-            foreach (var sid in new[] {WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid,
-                                       WellKnownSidType.LocalServiceSid}) {
-                acl.AddAccessRule(new RegistryAccessRule(new SecurityIdentifier(sid,null),
-                    sid == WellKnownSidType.LocalServiceSid ? RegistryRights.ReadKey : RegistryRights.FullControl,
-                    AccessControlType.Allow));
-            }
+            return PolicyHost.Locked(state => PairLocked(site, code, state));
+        }
+        private static Paired PairLocked(string site, string code, string state) {
+            var acl = IdentitySecurity();
             using (var root = Registry.LocalMachine.CreateSubKey(Root))
             using (var key = root.CreateSubKey("Identity", RegistryKeyPermissionCheck.ReadWriteSubTree, acl)) {
+                RestrictIdentityAcl();
+                var previous = ReadIdentity("Connection");
                 var next = ReadIdentity("Pending");
                 if (next == null || next.site != site || next.pendingCode != code)
                     next = new Identity {site=site,key=NewKey(),pendingCode=code};
+                if (previous != null && (previous.site != next.site || previous.key != next.key))
+                    PolicyHost.RequireRestore(state);
                 key.SetValue("Pending",Json(next));
+                key.Flush();
                 var result = Post<Paired>(site,"/api/classroom/device/pair",new {code=code,key=next.key},null);
+                if (previous != null && previous.site != site) {
+                    var settings = PolicyHost.Settings();
+                    settings.studentSid = null;
+                    settings.startAppIdentity = false;
+                    settings.generation = Guid.NewGuid().ToString("D");
+                    PolicyStore.Write("Settings", settings);
+                }
                 next.pendingCode = null;
                 key.SetValue("Connection",Json(next));
                 root.SetValue("Website",site);
+                PolicyStore.WriteRequest(null);
                 key.DeleteValue("Pending",false);
+                key.Flush();
                 return result;
             }
         }
-        [STAThread] static void Main(string[] args) {
+        [STAThread] static int Main(string[] args) {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
-            if (args.Length == 1 && args[0] == "service") {
+            string operation = args.Length == 1 ? args[0] : "tray";
+            if (operation == "service") {
                 ServiceBase.Run(new ClassroomWindowsService());
-                return;
+                return 0;
+            }
+            if (operation == "policy-service") {
+                if (!WindowsIdentity.GetCurrent().IsSystem) return 1;
+                ServiceBase.Run(new PolicyHost());
+                return 0;
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if (args.Length == 1 && args[0] == "pair") {
+            if (operation == "pair" || operation == "policy-admin") {
                 if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) {
                     try {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                            Application.ExecutablePath, "pair") {UseShellExecute=true, Verb="runas"});
+                        Process.Start(new ProcessStartInfo(Application.ExecutablePath, operation) {UseShellExecute=true, Verb="runas"});
                     } catch (System.ComponentModel.Win32Exception e) { MessageBox.Show(e.Message,"DataForge"); }
-                    return;
+                    return 0;
                 }
-                Application.Run(new PairForm());
-            } else {
+                Application.Run(operation == "pair" ? (Form)new PairForm() : new PolicyAdminForm());
+            } else if (operation == "tray") {
                 bool first;
                 using (var mutex = new System.Threading.Mutex(true, @"Local\DataForge.Classroom.Student", out first)) {
                     if (first) Application.Run(new StudentTray());
                 }
             }
+            return 0;
         }
     }
 }

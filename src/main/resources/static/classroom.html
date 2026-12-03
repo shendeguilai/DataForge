@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>教室电脑 · DataForge</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/classroom.css">
-<script src="/ui-core.js"></script><script src="/classroom.js" defer></script></head>
+<script src="/ui-core.js"></script><script src="/classroom-policy.js" defer></script><script src="/classroom.js" defer></script></head>
 <body><header class="topbar"><a class="brand" href="/"><span class="brand-mark">D</span><span>DataForge</span></a>
 <nav class="module-nav" aria-label="站点模块"><a href="/tools.html">实用工具</a><a class="active" href="/classroom.html">教室电脑</a></nav></header>
 <main class="cr-page"><header class="cr-heading"><div><h1>教室电脑</h1><p id="totals" class="cr-muted">正在读取教室…</p></div>
@@ -10,7 +10,7 @@
 <div class="cr-layout"><aside aria-label="教室列表"><h2>我的教室</h2><div id="roomList"></div></aside>
 <section class="cr-room"><div id="emptyState" class="cr-empty">正在读取座位…</div><div id="roomBody" hidden>
 <header class="cr-heading"><div><h2 id="roomTitle"></h2><p id="roomCount" class="cr-muted"></p></div><div class="cr-actions">
-<button class="ghost-btn" id="endLesson">结束预览</button><button class="primary-btn" id="inviteRoom">邀请全教室</button></div></header>
+<button class="ghost-btn" id="openPolicies">软件与使用策略</button><button class="ghost-btn" id="endLesson">结束预览</button><button class="primary-btn" id="inviteRoom">邀请全教室</button></div></header>
 <div class="cr-seats" id="seats"></div>
 <details id="roomAdmin" class="cr-settings" hidden><summary>教师授权与查看记录</summary>
 <form id="grantForm" class="cr-actions"><label>教师账号<input id="teacherName" required maxlength="40" autocomplete="off"></label><button class="ghost-btn">添加教师</button></form>
@@ -21,4 +21,42 @@
 <dialog id="deviceDialog"><h2 id="deviceTitle"></h2><p id="deviceInfo"></p><div class="cr-actions"><button class="primary-btn" id="issueCode">生成配对码</button><button class="ghost-btn" id="unlink">解除绑定</button></div>
 <p id="pairResult" class="cr-code" hidden></p><form id="moveForm"><label>移动到空座位<select id="destination" required></select></label><button class="ghost-btn">移动设备</button></form>
 <p id="deviceMessage" role="status"></p><button class="ghost-btn" data-close>关闭</button></dialog>
+<dialog id="policyDialog" aria-labelledby="policyTitle">
+  <header class="cr-heading"><h2 id="policyTitle">软件与使用策略</h2><button class="ghost-btn" type="button" data-close>关闭</button></header>
+  <p id="policyNotice" class="cr-message" role="status" hidden></p>
+  <div id="policyContent" hidden>
+    <div class="cr-actions cr-policy-scope"><label>查看范围<select id="policyScope"></select></label></div>
+    <section class="cr-policy-section" aria-labelledby="inventoryTitle">
+      <header class="cr-heading"><div><h3 id="inventoryTitle">已安装软件</h3><p id="inventoryInfo" class="cr-muted"></p></div>
+        <button type="button" class="ghost-btn" id="scanInventory" hidden>重新扫描</button></header>
+      <label class="cr-policy-search">查找软件<input id="inventorySearch" type="search" placeholder="软件名或发行商"></label>
+      <div class="cr-table-scroll" id="inventoryTable"></div><button type="button" class="ghost-btn" id="moreInventory" hidden>显示更多软件</button>
+    </section>
+    <section class="cr-policy-section" aria-labelledby="policyRulesTitle">
+      <header class="cr-heading"><div><h3 id="policyRulesTitle">使用策略</h3><p id="policyTargets" class="cr-muted"></p></div>
+        <button type="button" class="ghost-btn" id="editPolicy" hidden>编辑策略</button></header>
+      <div id="currentPolicy" class="cr-policy-tracks"></div>
+      <form id="policyForm" hidden>
+        <div class="cr-policy-tracks">
+          <fieldset><legend>软件</legend><label>软件使用模式<select id="appPolicyMode"></select></label>
+            <div id="appPolicyEntries" hidden>
+              <label>查找可管控软件<input id="policyAppSearch" type="search" placeholder="软件名或发行商"></label>
+              <p id="selectedAppCount" class="cr-muted"></p><div id="policyAppOptions" class="cr-policy-options"></div>
+              <button type="button" class="ghost-btn" id="morePolicyApps" hidden>显示更多选项</button>
+            </div>
+          </fieldset>
+          <fieldset><legend>网站</legend><label>网站访问模式<select id="webPolicyMode"></select></label>
+            <label id="webPolicyEntries" hidden>域名名单<textarea id="policyDomains" rows="5" placeholder="example.com"></textarea>
+              <span class="cr-muted">每行一个域名，会匹配该域及其子域。白名单仍允许课堂服务器访问。</span></label>
+          </fieldset>
+        </div>
+        <p id="policyPublishTargets" class="cr-muted"></p>
+        <div class="cr-actions"><button type="submit" class="primary-btn" id="publishPolicy">发布策略</button>
+          <button type="button" class="ghost-btn" id="cancelPolicyEdit">取消编辑</button></div>
+      </form>
+    </section>
+    <section class="cr-policy-section" aria-labelledby="policyStatusTitle"><h3 id="policyStatusTitle">设备回执</h3>
+      <div id="policyStatuses" class="cr-table-scroll"></div></section>
+  </div>
+</dialog>
 </body></html>
