@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate deployment scripts and safety gates
         run: |
-          bash -n scripts/prod.sh scripts/setup-one-click.sh deploy/ssh-entry.sh deploy/deploy-release.sh deploy/deploy-worker.sh
+          bash -n scripts/prod.sh scripts/setup-one-click.sh deploy/ssh-entry.sh deploy/deploy-release.sh deploy/deploy-worker.sh tests/deploy/gateway-compose.sh
           python3 -m unittest discover -s tests/deploy -p 'test_*.py' -v
   generation-sandbox:
     runs-on: ubuntu-latest
@@ -82,11 +82,14 @@ jobs:
             jq -e '((.services.app.ports // []) | length == 0) and
               (.services.app.environment.DATAFORGE_PUBLIC_HTTPS_ORIGIN == "https://192.0.2.15") and
               (.services.app.environment.SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES == "172[.]30[.]73[.]2") and
+              (.services.app.networks["gateway-backend"].ipv4_address == "172.30.73.3") and
               (.services.gateway.networks["gateway-backend"].ipv4_address == "172.30.73.2") and
               (.services.gateway.ports | map(.published | tostring) | sort == ["443", "8080"]) and
               (.services.gateway.image == .services.app.image)' >/dev/null
       - name: Build production image
         run: docker build -t dataforge:ci .
+      - name: Start app before gateway and verify backend IP allocation
+        run: bash tests/deploy/gateway-compose.sh
       - name: Validate the packaged gateway without reaching ACME
         run: |
           docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \

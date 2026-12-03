@@ -6,8 +6,10 @@ services:
       SERVER_FORWARD_HEADERS_STRATEGY: native
       SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES: '172[.]30[.]73[.]2'
     networks:
-      - default
-      - gateway-backend
+      default: {}
+      gateway-backend:
+        # App starts first and must leave the trusted proxy's .2 address free.
+        ipv4_address: 172.30.73.3
 
   gateway:
     image: ${DATAFORGE_REGISTRY_PREFIX:-}dataforge:${DATAFORGE_IMAGE_TAG:-local}
