@@ -1,4 +1,5 @@
-param([ValidateSet('Pair','Authorize','Recover')][string]$Action, [string]$Student, [string]$Install)
+param([ValidateSet('Pair','Authorize','Recover')][string]$Action, [string]$Student, [string]$Install,
+    [string]$Site = 'https://127.0.0.1:18499')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'This adapter only runs on the disposable GitHub-hosted Windows runner.'
@@ -10,7 +11,7 @@ function Call-FormMethod($type, $name, [object[]]$values) {
     try { return $m.Invoke($null,$values) } catch { throw $_.Exception.GetBaseException() }
 }
 if ($Action -eq 'Pair') {
-    $null=Call-FormMethod 'Station' 'Pair' @('https://127.0.0.1:18499','testcode01234567')
+    $null=Call-FormMethod 'Station' 'Pair' @($Site,'testcode01234567')
 } elseif ($Action -eq 'Authorize') {
     $sid=Call-FormMethod 'StudentAccount' 'Resolve' @($Student)
     $none=[Array]::CreateInstance($assembly.GetType('DataForge.Classroom.PortableApp',$true),0)

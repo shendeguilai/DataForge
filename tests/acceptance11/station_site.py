@@ -73,9 +73,10 @@ class Handler(BaseHTTPRequestHandler):
             if getattr(self.server, "scanned_revision", None) == desired.get("revision"):
                 desired["scanRequested"] = False
             return self.reply(200, desired)
-tls=ThreadingHTTPServer(('127.0.0.1',18499),Handler)
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(str(lab/'test.pem'),str(lab/'key.pem'))
-tls.socket=ctx.wrap_socket(tls.socket,server_side=True)
-threading.Thread(target=tls.serve_forever,daemon=True).start()
+if not (lab / "http-only.flag").exists():
+    tls=ThreadingHTTPServer(('127.0.0.1',18499),Handler)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(lab/'test.pem'),str(lab/'key.pem'))
+    tls.socket=ctx.wrap_socket(tls.socket,server_side=True)
+    threading.Thread(target=tls.serve_forever,daemon=True).start()
 ThreadingHTTPServer(('127.0.0.1',18500),Handler).serve_forever()
