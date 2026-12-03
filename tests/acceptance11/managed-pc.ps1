@@ -111,9 +111,15 @@ function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
         throw
     }
 }
-function Start-Student([string]$program) {
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
-    $launch = [Diagnostics.ProcessStartInfo]::new($ps, "-NoProfile -NonInteractive -EncodedCommand $encoded")
+function Start-Student([string]$program, [switch]$ScriptFile) {
+    $arguments = if ($ScriptFile) {
+        '-NoProfile -NonInteractive -File "' + $program + '"'
+    } else {
+        '-NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
+    }
+    # CreateProcessWithLogonW has a 1,024-character command line limit.
+    Assert ($arguments.Length + $ps.Length + 4 -lt 1024) 'The standard-user process command line is too long.'
+    $launch = [Diagnostics.ProcessStartInfo]::new($ps, $arguments)
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
     $launch.WorkingDirectory = $env:SystemRoot
@@ -125,19 +131,19 @@ function Start-Student([string]$program) {
 }
 function Invoke-Student([string]$program) {
     $diagnostics = Join-Path $studentOutput ('probe-error-' + [Guid]::NewGuid().ToString('N') + '.txt')
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($program))
+    $probeScript = Join-Path $appDir ('probe-' + [Guid]::NewGuid().ToString('N') + '.ps1')
     $wrapper = @'
 try {
-    $program = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('__PROGRAM__'))
-    & ([ScriptBlock]::Create($program))
+__PROGRAM__
     exit 0
 } catch {
     (($_ | Out-String) + $_.ScriptStackTrace) | Set-Content -LiteralPath '__DIAGNOSTICS__' -Encoding UTF8
     exit 1
 }
 '@
-    # CreateProcessWithLogonW does not use the parent's redirected handles across accounts.
-    $child = Start-Student ($wrapper.Replace('__PROGRAM__', $encoded).Replace('__DIAGNOSTICS__', $diagnostics))
+    [IO.File]::WriteAllText($probeScript, $wrapper.Replace('__PROGRAM__', $program).Replace('__DIAGNOSTICS__', $diagnostics),
+        [Text.UTF8Encoding]::new($true))
+    $child = Start-Student $probeScript -ScriptFile
     try {
         if (-not $child.WaitForExit(75000)) {
             try { $child.Kill() } catch { Write-Warning "Probe cleanup: $_" }
