@@ -332,7 +332,7 @@ namespace DataForge.Classroom {
             WriteReport(binding, desired == null ? null : desired.revision, result);
             observedRequest = stamp;
             bool retry = new[] {result.AppsStatus,result.WebStatus}.Any(status => status == "PENDING" || status == "FAILED" || status == "PARTIAL");
-            nextApply = DateTime.UtcNow.AddSeconds(retry ? 30 : 300);
+            nextApply = DateTime.UtcNow.AddSeconds(result.AppsStatus == "CONFIGURED" ? 10 : retry ? 30 : 300);
         }
 
         private static void StartAppIdentity() {

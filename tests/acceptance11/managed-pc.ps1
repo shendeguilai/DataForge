@@ -27,6 +27,7 @@ $credential = $null
 $createdStudent = $false
 $attemptedInstall = $false
 $complete = $false
+$started = Get-Date
 
 function Assert($condition, [string]$message) {
     if (-not $condition) { throw $message }
@@ -98,6 +99,13 @@ function Set-Desired([string]$appsMode, [string[]]$ids, [string]$webMode, [strin
     if ([IO.File]::Exists($final)) { [IO.File]::Replace($next, $final, [NullString]::Value) } else { [IO.File]::Move($next, $final) }
     return $revision
 }
+function Show-PolicyReport {
+    (Read-Fixture 'snapshot.json').report | ConvertTo-Json -Compress | Write-Host
+    foreach ($path in @("$productKey\Policy", "$productKey\Policy\State")) {
+        $localStatus = Get-ItemProperty -LiteralPath $path -Name LocalStatus -ErrorAction SilentlyContinue
+        if ($localStatus) { Write-Host $localStatus.LocalStatus }
+    }
+}
 function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
     try {
         Wait-Until "report $revision ($($apps -join '/') / $($web -join '/'))" 140 {
@@ -105,10 +113,72 @@ function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
             $observed.revision -eq $revision -and $observed.appsStatus -in $apps -and $observed.webStatus -in $web
         }
     } catch {
-        (Read-Fixture 'snapshot.json').report | ConvertTo-Json -Compress | Write-Host
-        $state = Get-ItemProperty -LiteralPath "$productKey\Policy\State" -Name LocalStatus -ErrorAction SilentlyContinue
-        if ($state) { Write-Host $state.LocalStatus }
+        Show-PolicyReport
         throw
+    }
+}
+function Show-AppLockerDiagnostics([string]$phase) {
+    Write-Host "Read-only AppLocker diagnostics ($phase)."
+    try { Show-PolicyReport } catch { Write-Warning "Report diagnostics: $_" }
+    foreach ($name in @('AppIDSvc','AppID')) {
+        try { & (Join-Path $env:SystemRoot 'System32\sc.exe') query $name | Write-Host }
+        catch { Write-Warning "Service diagnostics ($name): $_" }
+    }
+    try {
+        $task = Get-ScheduledTask -TaskPath '\Microsoft\Windows\AppID\' -TaskName 'PolicyConverter' -ErrorAction SilentlyContinue
+        if ($task) {
+            $taskInfo = $task | Get-ScheduledTaskInfo
+            Write-Host "PolicyConverter state=$($task.State) lastRun=$($taskInfo.LastRunTime) lastResult=$($taskInfo.LastTaskResult)"
+        } else { Write-Host 'No built-in AppID PolicyConverter task was found.' }
+        $filter = @{LogName='Microsoft-Windows-TaskScheduler/Operational';Id=@(100,101,102,103,106,140,200,201,202,203);StartTime=$started}
+        Get-WinEvent -FilterHashtable $filter -MaxEvents 150 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'AppID\\PolicyConverter' } | Select-Object -First 10 | ForEach-Object {
+                $message = $_.Message -replace '\s+', ' '
+                Write-Host "PolicyConverter event=$($_.Id) $message"
+            }
+    } catch { Write-Warning "PolicyConverter diagnostics: $_" }
+    foreach ($scope in @('Local','Effective')) {
+        try {
+            $xml = if ($scope -eq 'Local') { Get-AppLockerPolicy -Local -Xml } else { Get-AppLockerPolicy -Effective -Xml }
+            $rules = ([xml]$xml).SelectNodes('/AppLockerPolicy/RuleCollection')
+            if ($rules.Count -eq 0) { Write-Host "$scope has no rule collections." }
+            foreach ($collection in $rules) {
+                $selected = @($collection.ChildNodes | Where-Object { $_.UserOrGroupSid -eq $studentSid })
+                $synthetic = @($selected | Where-Object { $_.OuterXml.Contains($appDir) })
+                Write-Host "$scope $($collection.Type) enforcement=$($collection.EnforcementMode) rules=$($collection.ChildNodes.Count) studentRules=$($selected.Count) syntheticPathRules=$($synthetic.Count)"
+                foreach ($rule in $synthetic) {
+                    Write-Host "Synthetic rule $($rule.Id) action=$($rule.Action) studentSid=$($rule.UserOrGroupSid)"
+                }
+            }
+        } catch { Write-Warning "Rule diagnostics ($scope): $_" }
+    }
+    try {
+        $simulated = Get-AppLockerPolicy -Effective | Test-AppLockerPolicy -Path @($alpha,$beta) -User "$env:COMPUTERNAME\$student"
+        foreach ($decision in $simulated) {
+            Write-Host "Test-AppLockerPolicy $([IO.Path]::GetFileName($decision.Path)) decision=$($decision.PolicyDecision)"
+        }
+    } catch { Write-Warning "Effective-policy simulation: $_" }
+    try {
+        $srp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2\Exe'
+        $value = Get-ItemProperty -LiteralPath $srp -Name EnforcementMode -ErrorAction SilentlyContinue
+        $children = @(Get-ChildItem -LiteralPath $srp -ErrorAction SilentlyContinue)
+        Write-Host "SrpV2 EXE EnforcementMode=$($value.EnforcementMode) ruleKeys=$($children.Count)"
+    } catch { Write-Warning "Registry diagnostics: $_" }
+    foreach ($channel in @('EXE and DLL','MSI and Script')) {
+        try {
+            $ids = if ($channel -eq 'EXE and DLL') { @(8000,8001,8002,8003,8004) } else { @(8000,8001) }
+            $filter = @{LogName="Microsoft-Windows-AppLocker/$channel";Id=$ids;StartTime=$started}
+            $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 70 -ErrorAction SilentlyContinue)
+            $relevant = @($events | Where-Object {
+                $_.Id -in @(8000,8001) -or $_.Message -match 'DFQA (Alpha|Beta)\.exe'
+            } | Select-Object -First 25)
+            if ($relevant.Count -eq 0) { Write-Host "No relevant AppLocker events in $channel." }
+            foreach ($event in $relevant) {
+                $message = $event.Message -replace '\s+', ' '
+                if ($message.Length -gt 500) { $message = $message.Substring(0,500) }
+                Write-Host "$channel $($event.TimeCreated.ToString('o')) event=$($event.Id) $message"
+            }
+        } catch { Write-Warning "Event diagnostics ($channel): $_" }
     }
 }
 function Start-Student([string]$program, [switch]$ScriptFile) {
@@ -177,15 +247,24 @@ function Run-App([string]$path) {
 }
 @{
     sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    administrator=([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
     alpha=(Run-App '__ALPHA__')
     beta=(Run-App '__BETA__')
+    groups=((& "$env:SystemRoot\System32\whoami.exe" /groups /fo csv) -join [Environment]::NewLine)
 } | ConvertTo-Json -Compress | Set-Content -LiteralPath '__LOG__' -Encoding ASCII
 '@
     $code = $code.Replace('__ALPHA__', $alpha).Replace('__BETA__', $beta).Replace('__LOG__', $probeLog)
     if ($Admin) { & ([scriptblock]::Create($code)) } else { Invoke-Student $code }
     $actual = Get-Content -LiteralPath $probeLog -Raw | ConvertFrom-Json
     $expectedSid = if ($Admin) { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { $studentSid }
-    Assert ($actual.sid -eq $expectedSid -and $actual.alpha -eq $alphaResult -and $actual.beta -eq $betaResult) (
+    if ($actual.sid -ne $expectedSid -or $actual.administrator -ne $Admin.IsPresent -or
+        $actual.alpha -ne $alphaResult -or $actual.beta -ne $betaResult) {
+        Write-Host "Probe token administrator=$($actual.administrator). Effective groups:"
+        Write-Host $actual.groups
+    }
+    Assert ($actual.sid -eq $expectedSid -and $actual.administrator -eq $Admin.IsPresent -and
+        $actual.alpha -eq $alphaResult -and $actual.beta -eq $betaResult) (
         "Native app results for SID $($actual.sid) were $($actual.alpha), $($actual.beta). Expected $alphaResult, $betaResult.")
 }
 function Invoke-Browser([string]$browser, [string]$hostname, [bool]$blocked) {
@@ -223,12 +302,34 @@ if (-not $browser.WaitForExit(45000)) { Stop-Process -Id $browser.Id; throw 'Bro
         Assert ($dom -match $marker -and $seen -notmatch 'ERR_BLOCKED_BY_ADMINISTRATOR') (
             "$browser did not render the loopback fixture for $hostname. Browser output: $excerpt")
     }
+    Write-Host "$browser checked $hostname successfully (blocked=$blocked)."
 }
 function Test-Browsers([bool]$gamesBlocked) {
+    $failures = @()
     foreach ($browser in @('Edge','Chrome')) {
-        Invoke-Browser $browser 'learn.qa.test' $false
-        Invoke-Browser $browser 'games.qa.test' $gamesBlocked
+        foreach ($hostname in @('learn.qa.test','games.qa.test')) {
+            try { Invoke-Browser $browser $hostname ($hostname -eq 'games.qa.test' -and $gamesBlocked) }
+            catch { $failures += "$_"; Write-Host "Browser probe failed: $_" }
+        }
     }
+    Assert ($failures.Count -eq 0) ('Browser checks failed. ' + ($failures -join ' | '))
+}
+function Test-Restrictions([string]$phase, [string]$revision, [int]$alphaExitCode, [int]$betaExitCode) {
+    $failures = @()
+    try { Wait-Report $revision @('APPLIED') @('CONFIGURED') }
+    catch { $failures += "$_"; Write-Host "Report check failed: $_" }
+    Show-AppLockerDiagnostics "$phase before native probes"
+    try { Invoke-Apps $alphaExitCode $betaExitCode }
+    catch {
+        $failures += "$_"
+        Write-Host "Student app check failed: $_"
+        Show-AppLockerDiagnostics "$phase after native probe failure"
+    }
+    try { Invoke-Apps 37 41 -Admin }
+    catch { $failures += "$_"; Write-Host "Administrator app check failed: $_" }
+    try { Test-Browsers $true }
+    catch { $failures += "$_" }
+    Assert ($failures.Count -eq 0) ("$phase failed. " + ($failures -join ' | '))
 }
 
 Assert (-not (Test-Path $productKey) -and -not (Test-Path -LiteralPath $install) -and
@@ -362,16 +463,11 @@ try {
 
     Write-Host 'Applying a deny list and verifying native policy errors and both browsers.'
     $block = Set-Desired 'BLOCK' @($alphaId) 'BLOCK' @('games.qa.test')
-    Wait-Report $block @('APPLIED') @('CONFIGURED')
-    Invoke-Apps -1260 41
-    Invoke-Apps 37 41 -Admin
-    Test-Browsers $true
+    Test-Restrictions 'BLOCK' $block -1260 41
 
     Write-Host 'Applying an allow list and restarting both services without losing binding or policy.'
     $allow = Set-Desired 'ALLOW' @($alphaId) 'ALLOW' @('learn.qa.test')
-    Wait-Report $allow @('APPLIED') @('CONFIGURED')
-    Invoke-Apps 37 -1260
-    Invoke-Apps 37 41 -Admin
+    Test-Restrictions 'ALLOW' $allow 37 -1260
     $beforeRestart = (Read-Fixture 'heartbeat.json').time
     Restart-Service -Name $services
     Wait-Until 'the authenticated device after service restart' 55 { (Read-Fixture 'heartbeat.json').time -gt $beforeRestart }

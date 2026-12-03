@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Read', 'Hashes', 'Verify', 'Replace')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('Read', 'Hashes', 'Verify', 'Replace', 'Refresh')][string]$Operation,
     [Parameter(Mandatory)][string]$Request,
     [Parameter(Mandatory)][string]$Response
 )
@@ -97,6 +97,24 @@ function Test-Matches([string]$file, [string[]]$paths, [string]$user, [bool]$all
     return $true
 }
 
+function Get-RuntimePolicyEvent([DateTime]$started) {
+    # Event 8001 confirms AppID converted and applied the requested policy. Event 8000 reports conversion failure.
+    $channels = @('Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-AppLocker/MSI and Script')
+    $events = foreach ($channel in $channels) {
+        Get-WinEvent -FilterHashtable @{ LogName = $channel; Id = 8000, 8001; StartTime = $started } -MaxEvents 10 -ErrorAction SilentlyContinue
+    }
+    $latest = $events | Sort-Object TimeCreated -Descending | Select-Object -First 1
+    if ($latest.Id -eq 8000) { return 'rejected' }
+    if ($latest.Id -eq 8001) { return 'loaded' }
+    return 'waiting'
+}
+
+function Update-ComputerPolicy {
+    $gpupdate = Join-Path ([Environment]::SystemDirectory) 'gpupdate.exe'
+    & $gpupdate /target:computer /force /wait:12 | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
 $inputXml = Read-XmlText ([IO.File]::ReadAllText($Request))
 $moduleFile = Join-Path $PSHOME 'Modules\AppLocker\AppLocker.psd1'
 $supported = (Test-Path -LiteralPath $moduleFile -PathType Leaf) -and (Test-CompatibleVersion)
@@ -165,6 +183,28 @@ switch ($Operation) {
                     Set-AppLockerPolicy -XmlPolicy $temporary -Confirm:$false
                     $result.DocumentElement.SetAttribute('ok', 'true')
                 } finally { [IO.File]::Delete($temporary) }
+            }
+        }
+    }
+    'Refresh' {
+        $result = Read-XmlText '<Result runtime="waiting"/>'
+        $expected = Policy-Token ($inputXml.SelectSingleNode('/Refresh/Expected/AppLockerPolicy'))
+        $activation = $inputXml.DocumentElement.GetAttribute('activation') -eq 'true'
+        $local = Read-XmlText (Get-AppLockerPolicy -Local -Xml)
+        if ((Policy-Token $local.DocumentElement) -ceq $expected -and
+            (-not $activation -or -not (Get-ExternalManagement)) -and (Get-Service -Name AppIDSvc).Status -eq 'Running') {
+            $started = [System.Xml.XmlConvert]::ToDateTime($inputXml.DocumentElement.GetAttribute('since'), [System.Xml.XmlDateTimeSerializationMode]::Local)
+            if (Update-ComputerPolicy) {
+                $deadline = [DateTime]::Now.AddSeconds(7)
+                do {
+                    $runtime = Get-RuntimePolicyEvent $started
+                    if ($runtime -ne 'waiting') { break }
+                    Start-Sleep -Milliseconds 400
+                } while ([DateTime]::Now -lt $deadline)
+                $effective = Read-XmlText (Get-AppLockerPolicy -Effective -Xml)
+                if (-not $activation -or $runtime -eq 'rejected' -or (Policy-Token $effective.DocumentElement) -ceq $expected) {
+                    $result.DocumentElement.SetAttribute('runtime', $runtime)
+                }
             }
         }
     }
