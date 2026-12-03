@@ -211,7 +211,7 @@ namespace DataForge.Classroom {
         }
 
         private static TrackResult WaitingForRuntime() {
-            return Result("PENDING", "本地软件规则已写入，等待 Windows 确认实际加载。");
+            return Result("CONFIGURED", "本地软件规则已写入，等待 Windows 确认实际加载。");
         }
 
         private static DateTime RuntimeStart(XElement saved) {

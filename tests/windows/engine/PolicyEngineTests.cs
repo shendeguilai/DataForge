@@ -192,7 +192,7 @@ internal static class PolicyEngineTests {
         InState(state => {
             var store = new MemoryApps { Runtime = AppLockerRuntime.Waiting };
             var engine = new AppLockerTrack(store, new Programs(), state);
-            Equal("PENDING", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
+            Equal("CONFIGURED", engine.Apply(Student, "BLOCK", new[] { Present }, Inventory()).Status);
             Check(store.Writes == 1 && state.Read("app-locker.xml").Element("Next") != null);
             store.Runtime = AppLockerRuntime.Loaded;
             engine = new AppLockerTrack(store, new Programs(), state);

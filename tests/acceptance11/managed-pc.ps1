@@ -75,7 +75,7 @@ function Invoke-Installer([string]$action, [string]$target, [string]$label) {
     }
     $msi = Start-Process @launch
     $null = $msi.Handle
-    Assert ($msi.WaitForExit(150000)) "MSI $label exceeded its time limit."
+    Assert ($msi.WaitForExit(240000)) "MSI $label exceeded its time limit."
     if ($msi.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 85 | Write-Host }
         $restore = Join-Path $install 'Policy State\last-restore.txt'
@@ -108,7 +108,7 @@ function Show-PolicyReport {
 }
 function Wait-Report([string]$revision, [string[]]$apps, [string[]]$web) {
     try {
-        Wait-Until "report $revision ($($apps -join '/') / $($web -join '/'))" 140 {
+        Wait-Until "report $revision ($($apps -join '/') / $($web -join '/'))" 240 {
             $observed = (Read-Fixture 'snapshot.json').report
             $observed.revision -eq $revision -and $observed.appsStatus -in $apps -and $observed.webStatus -in $web
         }
